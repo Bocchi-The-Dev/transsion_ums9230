@@ -833,9 +833,11 @@ static bool folio_referenced_one(struct folio *folio,
 	DEFINE_FOLIO_VMA_WALK(pvmw, folio, vma, address, 0);
 	int ptes = 0, referenced = 0;
 	pte_t pteval;
+	unsigned int nr;
 
 	while (page_vma_mapped_walk(&pvmw)) {
 		address = pvmw.address;
+		nr = 1;
 
 		if (vma->vm_flags & VM_LOCKED) {
 			ptes++;
@@ -886,17 +888,29 @@ static bool folio_referenced_one(struct folio *folio,
 		} else if (pvmw.pte) {
 			bool young = false;
 
+			if (folio_test_large(folio)) {
+				unsigned long end_addr = pmd_addr_end(address, vma->vm_end);
+				unsigned int max_nr = (end_addr - address) >> PAGE_SHIFT;
+
+				nr = folio_pte_batch(folio, pvmw.pte,
+						     ptep_get(pvmw.pte), max_nr);
+			}
+
+			ptes += nr;
 			/*
 			 * PFN swap PTEs, such as device-exclusive ones, that
 			 * actually map pages are "old" from a CPU perspective.
 			 * The MMU notifier takes care of any device aspects.
 			 */
 			if (pte_present(pteval))
-				young = ptep_clear_flush_young(vma, address, pvmw.pte);
+				young = clear_flush_young_ptes(vma, address, pvmw.pte, nr);
 			young |= mmu_notifier_clear_flush_young(vma->vm_mm, address,
-							      address + PAGE_SIZE);
+							      address + nr * PAGE_SIZE);
 			if (young)
 				referenced++;
+			/* Skip the batched PTEs */
+			pvmw.pte += nr - 1;
+			pvmw.address += (nr - 1) * PAGE_SIZE;
 		} else if (IS_ENABLED(CONFIG_TRANSPARENT_HUGEPAGE)) {
 			if (pmdp_clear_flush_young_notify(vma, address,
 						pvmw.pmd))
@@ -906,7 +920,15 @@ static bool folio_referenced_one(struct folio *folio,
 			WARN_ON_ONCE(1);
 		}
 
-		pra->mapcount--;
+		pra->mapcount -= nr;
+		/*
+		 * If we are sure that we batched the entire folio,
+		 * we can just optimize and stop right here.
+		 */
+		if (ptes == pvmw.nr_pages) {
+			page_vma_mapped_walk_done(&pvmw);
+			break;
+		}
 	}
 
 	if (referenced)
