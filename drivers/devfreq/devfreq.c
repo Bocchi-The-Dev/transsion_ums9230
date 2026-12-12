@@ -428,7 +428,7 @@ int devfreq_update_target(struct devfreq *devfreq, unsigned long freq)
 	 * (simple_ondemand). Never override Unisoc firmware/display governors
 	 * (sprd-governor, dpu_dvfs, vsp_dvfs, etc.) which expect exact table values.
 	 */
-	if (devfreq->governor && devfreq->governor->name &&
+	if (devfreq->governor &&
 	    !strcmp(devfreq->governor->name, "simple_ondemand")) {
 		unsigned int fp_pct = pulsecore_framepulse_devfreq_floor_pct();
 
