@@ -364,6 +364,7 @@
 		compatible = "sprd,flash-aw36515";
 		reg = <0x63>;
 		flash-ic = <36515>;
+		sprd,flash-ic = <36515>;
 		flash-idx = <4>;
 	};
 

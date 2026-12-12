@@ -11,6 +11,7 @@
 #include "sched.h"
 
 #include <linux/sched/cpufreq.h>
+#include <linux/pulsecore.h>
 #include <trace/events/power.h>
 #include <trace/hooks/sched.h>
 
@@ -184,6 +185,21 @@ static void sugov_get_util(struct sugov_cpu *sg_cpu)
 	sg_cpu->bw_dl = cpu_bw_dl(rq);
 	sg_cpu->util = effective_cpu_util(sg_cpu->cpu, cpu_util_cfs(rq), max,
 					  FREQUENCY_UTIL, NULL);
+#if defined(CONFIG_PULSECORE_FRAMEPULSE) || defined(CONFIG_PULSECORE_BINDERPULSE)
+	if (rq->cfs.h_nr_running > 0) {
+		unsigned int pc_floor = pulsecore_framepulse_util_floor();
+		unsigned int bp_floor = pulsecore_binderpulse_util_floor(rq->curr);
+
+		if (bp_floor > pc_floor)
+			pc_floor = bp_floor;
+		if (pc_floor) {
+			unsigned long floor_util = (max * pc_floor) >> 10;
+
+			if (sg_cpu->util < floor_util)
+				sg_cpu->util = floor_util;
+		}
+	}
+#endif
 }
 
 /**
@@ -304,6 +320,10 @@ static void sugov_iowait_apply(struct sugov_cpu *sg_cpu, u64 time)
 	 */
 	boost = (sg_cpu->iowait_boost * sg_cpu->max) >> SCHED_CAPACITY_SHIFT;
 	boost = uclamp_rq_util_with(cpu_rq(sg_cpu->cpu), boost, NULL);
+#ifdef CONFIG_PULSECORE_IOFLOW
+	boost = pulsecore_ioflow_cap_iowait_boost(cpu_rq(sg_cpu->cpu)->curr,
+						  boost, sg_cpu->max);
+#endif
 	if (sg_cpu->util < boost)
 		sg_cpu->util = boost;
 }

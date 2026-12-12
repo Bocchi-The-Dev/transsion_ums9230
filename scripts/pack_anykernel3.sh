@@ -29,47 +29,229 @@ STAGE="$ROOT_DIR/ak3_stage"
 rm -rf "$STAGE"
 mkdir -p "$STAGE" "$DIST_DIR/anykernel3"
 
-# 1. Compile ak3_avbfooter (host binary for dtbo pre-stamping + self-test,
-#    and static ARM64 binary for on-device boot/vendor_boot stamping in recovery)
-echo "=== [AK3 1/5] Compiling ak3_avbfooter (host + static aarch64) ==="
-HOST_AVBF="$STAGE/ak3_avbfooter_host"
-ARM64_AVBF="$STAGE/ak3_avbfooter"
-gcc -O2 -Wall -Wextra -Werror "$KERNEL_DIR/scripts/ak3_avbfooter.c" -o "$HOST_AVBF"
-aarch64-linux-gnu-gcc -O2 -Wall -Wextra -Werror -static "$KERNEL_DIR/scripts/ak3_avbfooter.c" -o "$ARM64_AVBF"
-aarch64-linux-gnu-strip "$ARM64_AVBF" || true
-file "$ARM64_AVBF" || ls -lh "$ARM64_AVBF"
+# 1. Generate pure-POSIX/busybox ak3_avbfooter (works on 32-bit & 64-bit recoveries,
+#    zero cross-libc dependency) and self-test bit-exactly against AOSP AVB 1.3 spec
+echo "=== [AK3 1/5] Generating & verifying POSIX ak3_avbfooter ==="
+AVBF_SH="$STAGE/ak3_avbfooter"
+cat > "$AVBF_SH" <<'AVBEOF'
+#!/system/bin/sh
+# Pure POSIX/busybox AOSP AVB 1.3 unsigned SHA-256 hash footer stamper (algo=0)
+# Uses octal \OOO escapes and 32-bit-safe math for 100% ash/dash/busybox portability.
+# Usage: ak3_avbfooter <image_path> <part_name> <partition_size_bytes>
+set -e
+IMG="$1"
+PART="$2"
+PART_SZ="$3"
+[ -f "$IMG" ] && [ -n "$PART" ] && [ -n "$PART_SZ" ] || { echo "Usage: $0 <img> <part> <part_sz>" >&2; exit 2; }
 
-# Self-test ak3_avbfooter_host against independent Python AVB 1.3 verifier
-python3 - "$HOST_AVBF" "$STAGE/avb_selftest.img" <<'PYEOF'
+be32() {
+  v="$1"
+  printf "\\$(printf '%03o' $(( (v >> 24) & 255 )))\\$(printf '%03o' $(( (v >> 16) & 255 )))\\$(printf '%03o' $(( (v >> 8) & 255 )))\\$(printf '%03o' $(( v & 255 )))"
+}
+be64() {
+  be32 0; be32 "$1"
+}
+hex2bin() {
+  h="$1"
+  out=""
+  i=0
+  n=${#1}
+  while [ "$i" -lt "$n" ]; do
+    b=$(printf '%s' "$h" | cut -c$((i+1))-$((i+2)))
+    out="${out}\\$(printf '%03o' "$(( 0x$b ))")"
+    i=$((i + 2))
+  done
+  printf "$out"
+}
+emit_zeros() {
+  n="$1"
+  [ "$n" -le 0 ] && return 0
+  dd if=/dev/zero bs=1 count="$n" 2>/dev/null
+}
+le32() {
+  set -- $(od -An -t u1 -j "$1" -N 4 "$IMG")
+  echo $(( $1 + $2 * 256 + $3 * 65536 + $4 * 16777216 ))
+}
+align_up() {
+  echo $(( ($1 + $2 - 1) / $2 * $2 ))
+}
+
+ORIG_SZ=$(wc -c < "$IMG" | tr -d ' ')
+# magiskboot repack zero-pads output to the full partition dump size (64M/100M);
+# trim back to the exact AOSP ANDROID!/VNDRBOOT payload size before appending AVB.
+HDR_MAGIC=$(dd if="$IMG" bs=8 count=1 2>/dev/null || true)
+TRIM_SZ=0
+if [ "$HDR_MAGIC" = "ANDROID!" ]; then
+  VER=$(le32 40)
+  if [ "$VER" -ge 3 ]; then
+    KSZ=$(le32 8)
+    RSZ=$(le32 12)
+    SIG=0
+    [ "$VER" -ge 4 ] && SIG=$(le32 1580)
+    TRIM_SZ=$(( 4096 + $(align_up "$KSZ" 4096) + $(align_up "$RSZ" 4096) + $(align_up "$SIG" 4096) ))
+  fi
+elif [ "$HDR_MAGIC" = "VNDRBOOT" ]; then
+  VER=$(le32 8)
+  PSZ=$(le32 12)
+  VRSZ=$(le32 24)
+  HSZ=$(le32 2096)
+  DTBSZ=$(le32 2100)
+  TSZ=0; BCSZ=0
+  if [ "$VER" -ge 4 ]; then
+    TSZ=$(le32 2112)
+    BCSZ=$(le32 2124)
+  fi
+  if [ "$PSZ" -gt 0 ]; then
+    TRIM_SZ=$(( $(align_up "$HSZ" "$PSZ") + $(align_up "$VRSZ" "$PSZ") + $(align_up "$DTBSZ" "$PSZ") + $(align_up "$TSZ" "$PSZ") + $(align_up "$BCSZ" "$PSZ") ))
+  fi
+fi
+if [ "$TRIM_SZ" -gt 0 ] && [ "$TRIM_SZ" -lt "$ORIG_SZ" ]; then
+  truncate -s "$TRIM_SZ" "$IMG"
+  ORIG_SZ="$TRIM_SZ"
+fi
+VBM_OFF=$(( (ORIG_SZ + 4095) / 4096 * 4096 ))
+PLEN=${#PART}
+
+SALT_HEX=$(printf 'x6525-5.15-%s' "$PART" | sha256sum | awk '{print $1}')
+TMPD="${IMG}.avbtmp"
+rm -rf "$TMPD"
+mkdir -p "$TMPD"
+hex2bin "$SALT_HEX" > "$TMPD/salt.bin"
+
+DIG_HEX=$( (cat "$TMPD/salt.bin"; cat "$IMG") | sha256sum | awk '{print $1}' )
+hex2bin "$DIG_HEX" > "$TMPD/dig.bin"
+
+DESC_RAW=$(( 8 + 32 + 16 + 60 + PLEN + 32 + 32 ))
+DESC_PAD=$(( (8 - (DESC_RAW % 8)) % 8 ))
+DESC_PAYLOAD=$(( DESC_RAW + DESC_PAD ))
+DESC_TOTAL=$(( 16 + DESC_PAYLOAD ))
+AUX_SZ=$(( (DESC_TOTAL + 63) / 64 * 64 ))
+AUX_PAD=$(( AUX_SZ - DESC_TOTAL ))
+VBM_SZ=$(( 256 + AUX_SZ ))
+
+if [ $(( VBM_OFF + VBM_SZ + 64 )) -gt "$PART_SZ" ]; then
+  echo "ak3_avbfooter: image ($ORIG_SZ) + vbmeta exceeds partition ($PART_SZ)" >&2
+  rm -rf "$TMPD"
+  exit 1
+fi
+
+{
+  printf 'AVB0'
+  be32 1; be32 0
+  be64 0; be64 "$AUX_SZ"
+  be32 0
+  emit_zeros 64
+  be64 0; be64 "$DESC_TOTAL"
+  emit_zeros 16
+  printf 'avbtool 1.3.0'
+  emit_zeros 115
+  be64 2; be64 "$DESC_PAYLOAD"
+  be64 "$ORIG_SZ"
+  printf 'sha256'; emit_zeros 26
+  be32 "$PLEN"; be32 32; be32 32; be32 0
+  emit_zeros 60
+  printf '%s' "$PART"
+  cat "$TMPD/salt.bin"
+  cat "$TMPD/dig.bin"
+  emit_zeros "$DESC_PAD"
+  emit_zeros "$AUX_PAD"
+} > "$TMPD/vbm.bin"
+
+VBM_ACTUAL=$(wc -c < "$TMPD/vbm.bin" | tr -d ' ')
+[ "$VBM_ACTUAL" -eq "$VBM_SZ" ] || { echo "ak3_avbfooter: bad vbm size $VBM_ACTUAL != $VBM_SZ" >&2; rm -rf "$TMPD"; exit 1; }
+
+{
+  printf 'AVBf'
+  be32 1; be32 0
+  be64 "$ORIG_SZ"
+  be64 "$VBM_OFF"
+  be64 "$VBM_SZ"
+  emit_zeros 28
+} > "$TMPD/ftr.bin"
+
+PAD_VBM=$(( VBM_OFF - ORIG_SZ ))
+[ "$PAD_VBM" -gt 0 ] && emit_zeros "$PAD_VBM" >> "$IMG"
+cat "$TMPD/vbm.bin" >> "$IMG"
+
+CUR_SZ=$(( VBM_OFF + VBM_SZ ))
+GAP=$(( PART_SZ - 64 - CUR_SZ ))
+if [ "$GAP" -gt 0 ]; then
+  MB=$(( GAP / 1048576 ))
+  REM=$(( GAP % 1048576 ))
+  [ "$MB" -gt 0 ] && dd if=/dev/zero bs=1048576 count="$MB" 2>/dev/null >> "$IMG"
+  [ "$REM" -gt 0 ] && dd if=/dev/zero bs=1 count="$REM" 2>/dev/null >> "$IMG"
+fi
+cat "$TMPD/ftr.bin" >> "$IMG"
+rm -rf "$TMPD"
+
+FINAL_SZ=$(wc -c < "$IMG" | tr -d ' ')
+[ "$FINAL_SZ" -eq "$PART_SZ" ] || { echo "ak3_avbfooter: final size $FINAL_SZ != $PART_SZ" >&2; exit 1; }
+MAGIC=$(dd if="$IMG" bs=64 skip=$(( PART_SZ / 64 - 1 )) count=1 2>/dev/null | dd bs=1 count=4 2>/dev/null)
+[ "$MAGIC" = "AVBf" ] || { echo "ak3_avbfooter: footer magic verify failed ($MAGIC)" >&2; exit 1; }
+echo "ak3_avbfooter: OK part=$PART orig=$ORIG_SZ vbm_off=$VBM_OFF total=$FINAL_SZ"
+AVBEOF
+chmod 755 "$AVBF_SH"
+
+# Self-test ak3_avbfooter against independent Python AVB 1.3 verifier
+# Covers raw dtbo + full-partition-padded ANDROID! v4 boot + VNDRBOOT v4 vendor_boot
+python3 - "$AVBF_SH" "$STAGE/avb_selftest.img" <<'PYEOF'
 import hashlib, os, struct, subprocess, sys
 tool, p = sys.argv[1], sys.argv[2]
+
+def verify_avb(path, part, part_sz, expect_orig):
+    assert os.path.getsize(path) == part_sz
+    with open(path, "rb") as f:
+        f.seek(part_sz - 64)
+        m, vmaj, vmin, orig, voff, vsz = struct.unpack(">4sIIQQQ", f.read(36))
+        assert m == b"AVBf" and (vmaj, vmin) == (1, 0) and orig == expect_orig, (m, orig, expect_orig)
+        f.seek(voff)
+        vb = f.read(vsz)
+        assert vb[:4] == b"AVB0"
+        auth, aux = struct.unpack(">QQ", vb[12:28])
+        doff, dsz = struct.unpack(">QQ", vb[96:112])
+        auxb = vb[256:256+aux]
+        tag, nb = struct.unpack(">QQ", auxb[doff:doff+16])
+        assert tag == 2
+        body = auxb[doff+16:doff+16+nb]
+        imgsz = struct.unpack(">Q", body[:8])[0]
+        plen, slen, dlen, _ = struct.unpack(">IIII", body[40:56])
+        pname = body[116:116+plen].decode()
+        salt = body[116+plen:116+plen+slen]
+        dig = body[116+plen+slen:116+plen+slen+dlen]
+        f.seek(0)
+        calc = hashlib.sha256(salt + f.read(orig)).digest()
+        assert imgsz == orig and pname == part and calc == dig
+
+# 1. Raw dtbo
 with open(p, "wb") as f:
     f.write(os.urandom(40778))
-subprocess.run([tool, p, "dtbo", "1048576"], check=True)
-assert os.path.getsize(p) == 1048576
-with open(p, "rb") as f:
-    f.seek(1048576 - 64)
-    m, vmaj, vmin, orig, voff, vsz = struct.unpack(">4sIIQQQ", f.read(36))
-    assert m == b"AVBf" and (vmaj, vmin) == (1, 0) and orig == 40778
-    f.seek(voff)
-    vb = f.read(vsz)
-    assert vb[:4] == b"AVB0"
-    auth, aux = struct.unpack(">QQ", vb[12:28])
-    doff, dsz = struct.unpack(">QQ", vb[96:112])
-    auxb = vb[256:256+aux]
-    tag, nb = struct.unpack(">QQ", auxb[doff:doff+16])
-    assert tag == 2
-    body = auxb[doff+16:doff+16+nb]
-    imgsz = struct.unpack(">Q", body[:8])[0]
-    plen, slen, dlen, _ = struct.unpack(">IIII", body[40:56])
-    pname = body[116:116+plen].decode()
-    salt = body[116+plen:116+plen+slen]
-    dig = body[116+plen+slen:116+plen+slen+dlen]
-    f.seek(0)
-    calc = hashlib.sha256(salt + f.read(orig)).digest()
-    assert imgsz == orig and pname == "dtbo" and calc == dig
+subprocess.run(["/bin/sh", tool, p, "dtbo", "1048576"], check=True)
+verify_avb(p, "dtbo", 1048576, 40778)
+
+# 2. Padded ANDROID! v4 boot (simulates magiskboot repack padding to full partition size)
+hdr = bytearray(4096)
+hdr[:8] = b"ANDROID!"
+struct.pack_into("<II", hdr, 8, 25000, 13000) # ksz=25000 (7p), rsz=13000 (4p) -> 4096 + 28672 + 16384 = 49152
+struct.pack_into("<I", hdr, 40, 4)
+with open(p, "wb") as f:
+    f.write(hdr + os.urandom(49152 - 4096) + b"\x00" * (262144 - 49152))
+subprocess.run(["/bin/sh", tool, p, "boot", "262144"], check=True)
+verify_avb(p, "boot", 262144, 49152)
+
+# 3. Padded VNDRBOOT v4 vendor_boot
+vhdr = bytearray(4096)
+vhdr[:8] = b"VNDRBOOT"
+struct.pack_into("<II", vhdr, 8, 4, 4096)
+struct.pack_into("<I", vhdr, 24, 30000)       # vr=30000 (8p=32768)
+struct.pack_into("<II", vhdr, 2096, 2128, 9000) # hsz=2128 (1p=4096), dtb=9000 (3p=12288)
+struct.pack_into("<IIII", vhdr, 2112, 216, 2, 108, 0) # tbl=216 (1p=4096), bc=0 -> total=53248
+with open(p, "wb") as f:
+    f.write(vhdr + os.urandom(53248 - 4096) + b"\x00" * (262144 - 53248))
+subprocess.run(["/bin/sh", tool, p, "vendor_boot", "262144"], check=True)
+verify_avb(p, "vendor_boot", 262144, 53248)
+
 os.remove(p)
-print("PASS! ak3_avbfooter host self-test 100% bit-exact with AOSP AVB 1.3 spec!")
+print("PASS! POSIX ak3_avbfooter self-test (dtbo + padded boot v4 + padded vendor_boot v4) 100% bit-exact!")
 PYEOF
 
 # 2. Prepare AnyKernel3 tree
@@ -103,11 +285,11 @@ for i, eid in enumerate(STOCK_IDS):
 open(p, "wb").write(b)
 print("Stamped 21 stock board IDs into dtbo.img (entry[18]=0x1900)")
 PYEOF
-"$HOST_AVBF" "$PKGROOT/dtbo.img" dtbo 8388608
+/bin/sh "$AVBF_SH" "$PKGROOT/dtbo.img" dtbo 8388608
 
-# 4. Copy kernel Image, DTB, vendor_dlkm, modules, and static ak3_avbfooter
+# 4. Copy kernel Image, DTB, vendor_dlkm, modules, and POSIX ak3_avbfooter
 echo "=== [AK3 4/5] Copying 5.15 kernel, DTB, modules, and vendor_dlkm ==="
-cp "$ARM64_AVBF" "$PKGROOT/tools/ak3_avbfooter"
+cp "$AVBF_SH" "$PKGROOT/tools/ak3_avbfooter"
 chmod 755 "$PKGROOT/tools/ak3_avbfooter"
 cp "$DIST_DIR/boot/Image" "$PKGROOT/Image"
 cp "$DIST_DIR/dtb/dtb-vendor_boot.img" "$PKGROOT/dtb"
@@ -117,7 +299,7 @@ mkdir -p "$PKGROOT/x6525_modules/vendor_boot" "$PKGROOT/x6525_modules/vendor_dlk
 cp -a "$DIST_DIR/modules/vendor_boot/." "$PKGROOT/x6525_modules/vendor_boot/"
 cp -a "$DIST_DIR/modules/vendor_dlkm/." "$PKGROOT/x6525_modules/vendor_dlkm/"
 
-KREL="$(strings "$DIST_DIR/boot/Image" | grep -m1 '^Linux version ' | awk '{print $3}' || echo "5.15.178")"
+KREL="$(python3 -c 'import re,sys; d=open(sys.argv[1],"rb").read(); m=re.search(rb"Linux version ([0-9]+\.[0-9]+[^\s]+)", d); print(m.group(1).decode() if m else "5.15.178")' "$DIST_DIR/boot/Image")"
 
 # Generate anykernel.sh
 cat > "$PKGROOT/anykernel.sh" <<AK3EOF
@@ -191,6 +373,37 @@ write_block_img() {
 }
 
 # ============================================================================
+# [0/4] Pre-flight vendor_dlkm\${SLOT} (safe live-Android & recovery handling)
+# ============================================================================
+VD_IMG_SZ=\$(wc -c < "\$AKHOME/vendor_dlkm.img");
+umount /vendor_dlkm 2>/dev/null || true;
+VD_BLK=\$(find_part_block vendor_dlkm || true);
+if [ -z "\$VD_BLK" ] && [ -x "\$BIN/lptools_static" ]; then
+  "\$BIN/lptools_static" map "vendor_dlkm\${SLOT}" 2>/dev/null || true;
+  VD_BLK=\$(find_part_block vendor_dlkm || true);
+fi;
+if [ -n "\$VD_BLK" ]; then
+  blockdev --setrw "\$VD_BLK" 2>/dev/null || true;
+  VD_BLK_SZ=\$(blockdev --getsize64 "\$VD_BLK" 2>/dev/null || echo 0);
+  if [ "\$VD_IMG_SZ" -gt "\$VD_BLK_SZ" ] || ! ( : >> "\$VD_BLK" ) 2>/dev/null; then
+    if [ -x "\$BIN/lptools_static" ]; then
+      ui_print "  -> Remapping vendor_dlkm\${SLOT} RW (\$VD_BLK_SZ -> \$VD_IMG_SZ)...";
+      umount /vendor_dlkm 2>/dev/null || true;
+      "\$BIN/lptools_static" unmap "vendor_dlkm\${SLOT}" 2>/dev/null || true;
+      if [ "\$VD_IMG_SZ" -gt "\$VD_BLK_SZ" ]; then
+        "\$BIN/lptools_static" resize "vendor_dlkm\${SLOT}" "\$VD_IMG_SZ" || abort "Cannot resize vendor_dlkm\${SLOT} while Android is running! Flash this zip in OrangeFox/TWRP recovery instead.";
+      fi;
+      "\$BIN/lptools_static" map "vendor_dlkm\${SLOT}" || abort "Cannot remap vendor_dlkm\${SLOT} RW while Android is running! Flash this zip in OrangeFox/TWRP recovery instead.";
+      VD_BLK=\$(find_part_block vendor_dlkm) || abort "vendor_dlkm\${SLOT} disappeared after remap!";
+      blockdev --setrw "\$VD_BLK" 2>/dev/null || true;
+    fi;
+  fi;
+  if ! ( : >> "\$VD_BLK" ) 2>/dev/null; then
+    abort "vendor_dlkm\${SLOT} is locked read-only by live Android! Nothing was modified — please flash this zip in OrangeFox/TWRP recovery.";
+  fi;
+fi;
+
+# ============================================================================
 # [1/4] boot\${SLOT}: Swap ONLY kernel Image (preserve ROM's generic ramdisk!)
 # ============================================================================
 ui_print " ";
@@ -204,10 +417,14 @@ rm -rf "\$BOOT_WORK";
 mkdir -p "\$BOOT_WORK";
 cd "\$BOOT_WORK";
 dd if="\$BOOT_BLK" of=boot.img bs=1048576 || abort "Failed dumping boot\${SLOT}!";
-magiskboot unpack -n -h boot.img || abort "Failed unpacking boot\${SLOT}!";
+magiskboot unpack -n -h boot.img;
+case \$? in
+  0|2) ;;
+  *) abort "Failed unpacking boot\${SLOT}!";;
+esac;
 cp -f "\$AKHOME/Image" kernel || abort "Failed copying 5.15 Image!";
 magiskboot repack -n boot.img boot-new.img || abort "Failed repacking boot\${SLOT}!";
-"\$BIN/ak3_avbfooter" boot-new.img boot "\$BOOT_SZ" || abort "AVBf footer failed on boot\${SLOT}!";
+ash "\$BIN/ak3_avbfooter" boot-new.img boot "\$BOOT_SZ" || abort "AVBf footer failed on boot\${SLOT}!";
 write_block_img boot-new.img "\$BOOT_BLK" "boot\${SLOT}";
 cd "\$AKHOME";
 rm -rf "\$BOOT_WORK";
@@ -227,7 +444,11 @@ rm -rf "\$VB_WORK";
 mkdir -p "\$VB_WORK";
 cd "\$VB_WORK";
 dd if="\$VBOOT_BLK" of=vendor_boot.img bs=1048576 || abort "Failed dumping vendor_boot\${SLOT}!";
-magiskboot unpack -n -h vendor_boot.img || abort "Failed unpacking vendor_boot\${SLOT}!";
+magiskboot unpack -n -h vendor_boot.img;
+case \$? in
+  0|3) ;;
+  *) abort "Failed unpacking vendor_boot\${SLOT}!";;
+esac;
 
 # Replace wrapped DTB (0xd7b7ab1e)
 cp -f "\$AKHOME/dtb" dtb || abort "Failed replacing vendor_boot DTB!";
@@ -241,70 +462,100 @@ if [ -f header ]; then
   done;
 fi;
 
-# Patch module directories & fstab inside unpacked vendor_ramdisk/*.cpio
+# Patch module directories & fstab inside unpacked vendor_ramdisk/* IN-PLACE via magiskboot cpio
+# (No cpio -i extraction to disk — preserves all OrangeFox/TWRP files, perms & symlinks untouched!)
 MOD_PATCHED=0;
 patch_cpio_file() {
-  local cpio_f="\$1" rd_dir="\$VB_WORK/rd_tmp" touched=0 comp raw_f new_f;
-  rm -rf "\$rd_dir";
-  mkdir -p "\$rd_dir";
+  local cpio_f="\$1" bname raw_f comp dec_out m6 has_lm=0 has_vlm=0 touched=0;
+  local fst_tmp="\$VB_WORK/fst_tmp" ent fpath mf fcnt=0;
+  bname=\$(basename "\$cpio_f");
 
-  # magiskboot leaves vendor_ramdisk/*.cpio compressed (e.g. lz4_legacy); detect & decompress first
+  # Detect whether ramdisk is raw newc CPIO ("070701") or compressed (e.g. lz4_legacy)
+  m6=\$(dd if="\$cpio_f" bs=6 count=1 2>/dev/null || true);
+  comp="";
   raw_f="\$cpio_f";
-  comp=\$(magiskboot decompress "\$cpio_f" 2>&1 | grep -v 'raw' | sed -n 's;.*\[\(.*\)\];\1;p' | head -n1);
-  if [ -n "\$comp" ]; then
+  if [ "\$m6" != "070701" ]; then
     raw_f="\${cpio_f}.raw";
-    magiskboot decompress "\$cpio_f" "\$raw_f" || abort "Failed decompressing \$cpio_f (\$comp)!";
+    dec_out=\$(magiskboot decompress "\$cpio_f" "\$raw_f" 2>&1) || {
+      rm -f "\$raw_f";
+      return 0;
+    };
+    # Handle both Rust magiskboot ("Detected format: lz4_legacy") and legacy ("[lz4_legacy]")
+    comp=\$(printf '%s\n' "\$dec_out" | sed -n 's;.*Detected format:[[:space:]]*\[\{0,1\}\([^][:space:]]*\).*;\1;p' | head -n1);
+    m6=\$(dd if="\$raw_f" bs=6 count=1 2>/dev/null || true);
+    if [ "\$m6" != "070701" ]; then
+      rm -f "\$raw_f";
+      return 0;
+    fi;
+    [ -n "\$comp" ] || abort "Could not parse compression format of \$bname (\$dec_out)!";
   fi;
 
-  cd "\$rd_dir";
-  EXTRACT_UNSAFE_SYMLINKS=1 cpio -d -F "\$raw_f" -i 2>/dev/null || {
-    cd "\$VB_WORK";
-    rm -rf "\$rd_dir";
-    [ "\$raw_f" != "\$cpio_f" ] && rm -f "\$raw_f";
-    return 0;
-  };
-  if [ -d "\$rd_dir/lib/modules" ]; then
-    rm -f "\$rd_dir/lib/modules/"*.ko "\$rd_dir/lib/modules/modules."* 2>/dev/null || true;
-    cp -af "\$AKHOME/x6525_modules/vendor_boot/." "\$rd_dir/lib/modules/";
-    chmod 0644 "\$rd_dir/lib/modules/"* 2>/dev/null || true;
+  magiskboot cpio "\$raw_f" "exists lib/modules" 2>/dev/null && has_lm=1;
+  magiskboot cpio "\$raw_f" "exists vendor/lib/modules" 2>/dev/null && has_vlm=1;
+  ui_print "  -> Ramdisk \$bname (fmt=\${comp:-raw}, lib/mod=\$has_lm, vnd/mod=\$has_vlm)";
+
+  rm -rf "\$fst_tmp";
+  mkdir -p "\$fst_tmp";
+  set --;
+
+  if [ "\$has_lm" = "1" ]; then
+    set -- "\$@" "rm -r lib/modules" "mkdir 0755 lib/modules";
+    for mf in "\$AKHOME/x6525_modules/vendor_boot/"*; do
+      [ -f "\$mf" ] && set -- "\$@" "add 0644 lib/modules/\$(basename "\$mf") \$mf";
+    done;
     touched=1;
   fi;
-  if [ -d "\$rd_dir/vendor/lib/modules" ]; then
-    rm -f "\$rd_dir/vendor/lib/modules/"*.ko "\$rd_dir/vendor/lib/modules/modules."* 2>/dev/null || true;
-    cp -af "\$AKHOME/x6525_modules/vendor_dlkm/." "\$rd_dir/vendor/lib/modules/";
-    chmod 0644 "\$rd_dir/vendor/lib/modules/"* 2>/dev/null || true;
+
+  if [ "\$has_vlm" = "1" ]; then
+    set -- "\$@" "rm -r vendor/lib/modules" "mkdir 0755 vendor/lib/modules";
+    for mf in "\$AKHOME/x6525_modules/vendor_dlkm/"*; do
+      [ -f "\$mf" ] && set -- "\$@" "add 0644 vendor/lib/modules/\$(basename "\$mf") \$mf";
+    done;
     touched=1;
   fi;
-  for fst in "\$rd_dir"/first_stage_ramdisk/fstab.*; do
-    if [ -f "\$fst" ]; then
-      sed -i \
-        -e 's/,avb_keys=[^,[:space:]]*//g' \
-        -e 's/,avb=[^,[:space:]]*//g' \
-        -e 's/,avb\([,[:space:]]\|\$\)/\1/g' \
-        -e 's/avb=[^,[:space:]]*,//g' \
-        -e 's/avb_keys=[^,[:space:]]*,//g' \
-        "\$fst";
-      touched=1;
-    fi;
+
+  # Strip avb/avb_keys from any first_stage_ramdisk/fstab.* in-place
+  for ent in \$(magiskboot cpio "\$raw_f" "ls first_stage_ramdisk" 2>/dev/null | awk '{print \$NF}'); do
+    case "\$ent" in
+      *fstab.*)
+        case "\$ent" in
+          first_stage_ramdisk/*) fpath="\$ent" ;;
+          *) fpath="first_stage_ramdisk/\$ent" ;;
+        esac;
+        fcnt=\$((fcnt + 1));
+        if magiskboot cpio "\$raw_f" "extract \$fpath \$fst_tmp/f_\$fcnt" 2>/dev/null; then
+          sed -i \
+            -e 's/,avb_keys=[^,[:space:]]*//g' \
+            -e 's/,avb=[^,[:space:]]*//g' \
+            -e 's/,avb\([,[:space:]]\|\$\)/\1/g' \
+            -e 's/avb=[^,[:space:]]*,//g' \
+            -e 's/avb_keys=[^,[:space:]]*,//g' \
+            "\$fst_tmp/f_\$fcnt";
+          set -- "\$@" "add 0644 \$fpath \$fst_tmp/f_\$fcnt";
+          touched=1;
+        fi;
+        ;;
+    esac;
   done;
+
   if [ "\$touched" = "1" ]; then
-    new_f="\${cpio_f}.new";
-    find . | cpio -H newc -o > "\$new_f" 2>/dev/null || abort "Failed repacking \$cpio_f!";
+    local old_sz new_sz;
+    old_sz=\$(wc -c < "\$cpio_f");
+    magiskboot cpio "\$raw_f" "\$@" || abort "Failed patching CPIO \$bname!";
     if [ -n "\$comp" ]; then
-      magiskboot compress="\$comp" "\$new_f" "\$cpio_f" || abort "Failed recompressing \$cpio_f (\$comp)!";
-      rm -f "\$new_f";
-    else
-      mv -f "\$new_f" "\$cpio_f";
+      magiskboot compress="\$comp" "\$raw_f" "\$cpio_f" || abort "Failed recompressing \$bname (\$comp)!";
     fi;
-    MOD_PATCHED=\$((MOD_PATCHED + 1));
+    new_sz=\$(wc -c < "\$cpio_f");
+    ui_print "  -> Patched \$bname (\${comp:-raw}: \$old_sz -> \$new_sz bytes, fstab=\$fcnt)";
+    [ "\$has_lm" = "1" -o "\$has_vlm" = "1" ] && MOD_PATCHED=\$((MOD_PATCHED + 1));
   fi;
-  cd "\$VB_WORK";
-  rm -rf "\$rd_dir";
+
+  rm -rf "\$fst_tmp";
   [ "\$raw_f" != "\$cpio_f" ] && rm -f "\$raw_f";
 }
 
 if [ -d vendor_ramdisk ]; then
-  for c in vendor_ramdisk/*.cpio; do
+  for c in vendor_ramdisk/*; do
     [ -f "\$c" ] && patch_cpio_file "\$VB_WORK/\$c";
   done;
 elif [ -f ramdisk.cpio ]; then
@@ -316,7 +567,7 @@ if [ "\$MOD_PATCHED" -eq 0 ]; then
 fi;
 
 magiskboot repack -n vendor_boot.img vendor_boot-new.img || abort "Failed repacking vendor_boot\${SLOT}!";
-"\$BIN/ak3_avbfooter" vendor_boot-new.img vendor_boot "\$VBOOT_SZ" || abort "AVBf footer failed on vendor_boot\${SLOT}!";
+ash "\$BIN/ak3_avbfooter" vendor_boot-new.img vendor_boot "\$VBOOT_SZ" || abort "AVBf footer failed on vendor_boot\${SLOT}!";
 write_block_img vendor_boot-new.img "\$VBOOT_BLK" "vendor_boot\${SLOT}";
 cd "\$AKHOME";
 rm -rf "\$VB_WORK";
@@ -336,18 +587,7 @@ ui_print "  -> dtbo\${SLOT} flashed & AVBf-verified!";
 # ============================================================================
 ui_print " ";
 ui_print "[4/4] Flashing vendor_dlkm\${SLOT} (EROFS 5.15 modules)...";
-umount /vendor_dlkm 2>/dev/null || true;
-VD_BLK=\$(find_part_block vendor_dlkm || true);
 if [ -n "\$VD_BLK" ]; then
-  VD_IMG_SZ=\$(wc -c < "\$AKHOME/vendor_dlkm.img");
-  VD_BLK_SZ=\$(blockdev --getsize64 "\$VD_BLK" 2>/dev/null || echo 0);
-  if [ "\$VD_IMG_SZ" -gt "\$VD_BLK_SZ" ] && [ -x "\$BIN/lptools_static" ]; then
-    ui_print "  -> Resizing logical vendor_dlkm\${SLOT} (\$VD_BLK_SZ -> \$VD_IMG_SZ)...";
-    "\$BIN/lptools_static" unmap "vendor_dlkm\${SLOT}" 2>/dev/null || true;
-    "\$BIN/lptools_static" resize "vendor_dlkm\${SLOT}" "\$VD_IMG_SZ" || abort "Failed resizing vendor_dlkm\${SLOT}!";
-    "\$BIN/lptools_static" map "vendor_dlkm\${SLOT}" || abort "Failed remapping vendor_dlkm\${SLOT}!";
-    VD_BLK=\$(find_part_block vendor_dlkm) || abort "vendor_dlkm\${SLOT} disappeared after resize!";
-  fi;
   write_block_img "\$AKHOME/vendor_dlkm.img" "\$VD_BLK" "vendor_dlkm\${SLOT}";
   ui_print "  -> vendor_dlkm\${SLOT} flashed cleanly!";
 else
@@ -367,7 +607,27 @@ chmod 755 "$PKGROOT/anykernel.sh"
 echo "=== [AK3 5/5] Creating flashable AnyKernel3 zip ==="
 ZIP_NAME="PulseCore-X6525-5.15-${SHORT_SHA}-r${RUN_NUMBER}-AK3.zip"
 ZIP_OUT="$DIST_DIR/anykernel3/$ZIP_NAME"
-(cd "$PKGROOT" && zip -r9 -q "$ZIP_OUT" .)
+if command -v zip >/dev/null 2>&1; then
+  (cd "$PKGROOT" && zip -r9 -q "$ZIP_OUT" .)
+else
+  python3 - "$PKGROOT" "$ZIP_OUT" <<'PYEOF'
+import os, stat, sys, zipfile
+root, out = sys.argv[1], sys.argv[2]
+with zipfile.ZipFile(out, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames.sort()
+        filenames.sort()
+        for fn in filenames:
+            full = os.path.join(dirpath, fn)
+            rel = os.path.relpath(full, root)
+            st = os.lstat(full)
+            zi = zipfile.ZipInfo(rel)
+            zi.compress_type = zipfile.ZIP_DEFLATED
+            zi.external_attr = (stat.S_IMODE(st.st_mode) | stat.S_IFREG) << 16
+            with open(full, "rb") as f:
+                zf.writestr(zi, f.read())
+PYEOF
+fi
 (cd "$DIST_DIR/anykernel3" && sha256sum "$ZIP_NAME" > SHA256SUMS.txt)
 
 echo "Built AnyKernel3 zip: $ZIP_OUT ($(du -h "$ZIP_OUT" | awk '{print $1}'))"

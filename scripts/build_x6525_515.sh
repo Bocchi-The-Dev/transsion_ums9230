@@ -1140,8 +1140,97 @@ s = s.replace(
     1
 )
 
+old5 = "\tif(device_id  != OCP81375_DEVICE_ID){\n\t\tpr_err(\"device id not match!,id = %d\\n\",device_id);\n\t\tgoto exit;\n\t}"
+assert old5 in s, "ocp81375 device_id mismatch"
+s = s.replace(
+    old5,
+    "\tif(device_id  != OCP81375_DEVICE_ID){\n\t\tpr_err(\"device id not match!,id = 0x%x\\n\",device_id);\n\t\tret = -ENODEV;\n\t\tgoto exit;\n\t}",
+    1
+)
+
 open(p, "w").write(s)
-print("Patched flash_ic_ocp81375_drv.c: default torch tables + flash-torch-en-gpios support")
+print("Patched flash_ic_ocp81375_drv.c: default torch tables + flash-torch-en-gpios + -ENODEV on ID mismatch")
+PYEOF
+fi
+
+# 4c-3b) Fix flash_ic_aw36515_drv.c for X6525 (LED2 rear torch/flash + non-OCP81375 guard):
+# Upstream aw36515 opens LED2 (reg 0x01 = 0x0a/0x0e) but cfg_value_* only wrote LED1 current
+# regs (0x05/0x03) and never checked for OCP81375 (reg 0x0C == 0x3A). Write BOTH LED1 & LED2
+# current regs, initialize safe 0x3F defaults, and yield cleanly if an OCP81375 IC is present.
+AW_FLASH_C="$MODULES_DIR/common/camera/flash/aw36515/flash_ic_aw36515_drv.c"
+if [ -f "$AW_FLASH_C" ] && ! grep -q 'X6525: aw36515 LED2' "$AW_FLASH_C"; then
+  python3 - "$AW_FLASH_C" <<'PYEOF'
+import sys
+p = sys.argv[1]
+s = open(p, "r").read().replace("\r\n", "\n")
+
+old_init = (
+    "\tif (drv_data->i2c_info) {\n"
+    "\t\tret = flash_ic_driver_reg_write(drv_data->i2c_info, 0x01, 0x00);\n"
+    "\t\tret = flash_ic_driver_reg_write(drv_data->i2c_info, 0x08, 0x1f);\n"
+    "\t\tpr_info(\"flash ic init ret %d %d\\n\", ret, __LINE__);\n"
+    "\t}"
+)
+assert old_init in s, "aw36515 init mismatch"
+s = s.replace(
+    old_init,
+    "\t/* X6525: aw36515 LED2 rear torch/flash defaults */\n"
+    "\tif (drv_data->i2c_info) {\n"
+    "\t\tret = flash_ic_driver_reg_write(drv_data->i2c_info, 0x01, 0x00);\n"
+    "\t\tret = flash_ic_driver_reg_write(drv_data->i2c_info, 0x03, 0x3f);\n"
+    "\t\tret = flash_ic_driver_reg_write(drv_data->i2c_info, 0x04, 0x3f);\n"
+    "\t\tret = flash_ic_driver_reg_write(drv_data->i2c_info, 0x05, 0x3f);\n"
+    "\t\tret = flash_ic_driver_reg_write(drv_data->i2c_info, 0x06, 0x3f);\n"
+    "\t\tret = flash_ic_driver_reg_write(drv_data->i2c_info, 0x08, 0x1f);\n"
+    "\t\tpr_info(\"flash ic aw36515 init ret %d %d\\n\", ret, __LINE__);\n"
+    "\t}",
+    1
+)
+
+# Write BOTH LED1 (0x05/0x03) and LED2 (0x06/0x04) current registers
+old_cfg_t = "\t\tflash_ic_driver_reg_write(drv_data->i2c_info, 0x05, element->index * 8);"
+assert s.count(old_cfg_t) == 2, f"aw36515 cfg_torch count={s.count(old_cfg_t)}"
+s = s.replace(
+    old_cfg_t,
+    "\t\tu8 cur = element->index ? (u8)min_t(int, element->index * 8, 0x7f) : 0x3f;\n"
+    "\t\tflash_ic_driver_reg_write(drv_data->i2c_info, 0x05, cur);\n"
+    "\t\tflash_ic_driver_reg_write(drv_data->i2c_info, 0x06, cur);"
+)
+
+old_cfg_h = "\t\tflash_ic_driver_reg_write(drv_data->i2c_info, 0x03, element->index * 8);"
+assert old_cfg_h in s, "aw36515 cfg_highlight mismatch"
+s = s.replace(
+    old_cfg_h,
+    "\t\tu8 cur = element->index ? (u8)min_t(int, element->index * 8, 0x7f) : 0x3f;\n"
+    "\t\tflash_ic_driver_reg_write(drv_data->i2c_info, 0x03, cur);\n"
+    "\t\tflash_ic_driver_reg_write(drv_data->i2c_info, 0x04, cur);",
+    1
+)
+
+# Yield cleanly if an OCP81375 chip (reg 0x0C == 0x3A) is on the bus instead of AW36515
+old_probe = "\tret = sprd_flash_ic_init(pdata);"
+assert old_probe in s, "aw36515 probe init call mismatch"
+s = s.replace(
+    old_probe,
+    "\t{\n"
+    "\t\tint id0 = i2c_smbus_read_byte_data(client, 0x00);\n"
+    "\t\tint idc = i2c_smbus_read_byte_data(client, 0x0C);\n"
+    "\t\tpr_info(\"aw36515 probe: reg0x00=0x%x reg0x0C=0x%x\\n\", id0, idc);\n"
+    "\t\tif (idc == 0x3A) {\n"
+    "\t\t\tpr_info(\"aw36515: OCP81375 detected (0x3A), yielding\\n\");\n"
+    "\t\t\treturn -ENODEV;\n"
+    "\t\t}\n"
+    "\t\tif (id0 < 0 && idc < 0) {\n"
+    "\t\t\tpr_err(\"aw36515: no I2C ACK at 0x%x\\n\", client->addr);\n"
+    "\t\t\treturn -ENODEV;\n"
+    "\t\t}\n"
+    "\t}\n"
+    "\tret = sprd_flash_ic_init(pdata);",
+    1
+)
+
+open(p, "w").write(s)
+print("Patched flash_ic_aw36515_drv.c: LED2 current regs + defaults + OCP81375 yield guard")
 PYEOF
 fi
 
@@ -1816,6 +1905,10 @@ MALI_LOG="$DIST_DIR/logs/ext_gpu_natt_mali.log"
 rm -f "$MALI_DIR"/*.mod.c "$MALI_DIR"/*.mod.o "$MALI_DIR"/*.mod \
   "$MALI_DIR/hw_access/backend/mali_kbase_hw_access_model_linux.o"
 sed -i '/^    mali_power_gpu_work_period_trace.o \\$/d' "$MALI_DIR/Kbuild" || true
+# Default 23100000.gpu to PulseCore's pulsegpu governor at boot (simple_ondemand remains available)
+if [ -f "$MALI_DIR/backend/gpu/mali_kbase_devfreq.c" ]; then
+  sed -i 's/devfreq_add_device(kbdev->dev, dp, "simple_ondemand", data)/devfreq_add_device(kbdev->dev, dp, "pulsegpu", data)/g' "$MALI_DIR/backend/gpu/mali_kbase_devfreq.c"
+fi
 if make "${MAKE_FLAGS[@]}" -j"$JOBS" \
   "M=$MALI_DIR" \
   "CONFIG_MALI_MIDGARD=m" \

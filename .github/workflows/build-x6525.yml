@@ -37,7 +37,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             bc bison build-essential ccache cpio device-tree-compiler dwarves erofs-utils flex \
-            gcc-aarch64-linux-gnu kmod libelf-dev libssl-dev lz4 python3 rsync xz-utils zip zstd
+            kmod libelf-dev libssl-dev lz4 python3 rsync xz-utils zip zstd
 
       - name: Checkout kernel tree (common)
         uses: actions/checkout@v4
@@ -103,7 +103,7 @@ jobs:
         id: cache-ccache
         uses: actions/cache/restore@v4
         with:
-          path: ~/.ccache
+          path: ~/.cache/ccache
           key: x6525-ccache-${{ github.event.inputs.lto || 'thin' }}-${{ github.sha }}
           restore-keys: |
             x6525-ccache-${{ github.event.inputs.lto || 'thin' }}-
@@ -162,7 +162,7 @@ jobs:
         if: always()
         uses: actions/cache/save@v4
         with:
-          path: ~/.ccache
+          path: ~/.cache/ccache
           key: x6525-ccache-${{ github.event.inputs.lto || 'thin' }}-${{ github.sha }}-${{ github.run_id }}
 
       - name: Publish build summary

@@ -13,6 +13,7 @@
 #include <linux/mutex.h>
 #include <linux/slab.h>
 #include <linux/pm_qos.h>
+#include <linux/pulsecore.h>
 #include "sprd_ddr_dvfs.h"
 
 static unsigned int force_freq;
@@ -955,12 +956,14 @@ static int gov_vote_start(struct devfreq *devfreq)
 		return err;
 	}
 	gov_devfreq = devfreq;
+	pulsecore_pulsegpu_register_ddr_ops(scene_dfs_request, scene_exit);
 
 	return err;
 }
 
 static int gov_vote_stop(struct devfreq *devfreq)
 {
+	pulsecore_pulsegpu_unregister_ddr_ops();
 	return 0;
 }
 

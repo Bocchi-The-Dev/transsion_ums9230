@@ -30,6 +30,7 @@
 #include <trace/hooks/sched.h>
 #include <trace/hooks/dtask.h>
 #include <trace/hooks/cgroup.h>
+#include <linux/pulsecore.h>
 
 /*
  * Export tracepoints that act as a bare tracehook (ie: have no trace event
@@ -4615,6 +4616,9 @@ void wake_up_new_task(struct task_struct *p)
 	struct rq_flags rf;
 	struct rq *rq;
 
+#ifdef CONFIG_PULSECORE_FRAMEPULSE
+	pulsecore_framepulse_on_fork(current, p);
+#endif
 	trace_android_rvh_wake_up_new_task(p);
 
 	raw_spin_lock_irqsave(&p->pi_lock, rf.flags);
