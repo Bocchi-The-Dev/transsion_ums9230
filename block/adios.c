@@ -790,7 +790,12 @@ static void del_from_dl_tree(
 		struct adios_data *ad, bool dl_idx, struct request *rq) {
 	struct rb_root_cached *root = &ad->dl_tree[dl_idx];
 	struct adios_rq_data *rd = get_rq_data(rq);
-	struct dl_group *dlg = container_of(rd->dl_group, struct dl_group, rqs);
+	struct dl_group *dlg;
+
+	if (unlikely(!rd || !rd->dl_group))
+		return;
+
+	dlg = container_of(rd->dl_group, struct dl_group, rqs);
 
 	list_del_init(&rd->dl_node);
 	if (list_empty(&dlg->rqs)) {
@@ -820,14 +825,6 @@ static void remove_request(struct adios_data *ad, struct request *rq) {
 		q->last_merge = NULL;
 }
 
-// Convert a queue depth to the corresponding word depth for shallow allocation
-static int to_word_depth(struct blk_mq_hw_ctx *hctx, unsigned int qdepth) {
-	struct sbitmap_queue *bt = hctx->sched_tags->bitmap_tags;
-	const unsigned int nrr = hctx->queue->nr_requests;
-
-	return ((qdepth << bt->sb.shift) + nrr - 1) / nrr;
-}
-
 // We limit the depth of request allocation for asynchronous and write requests
 static void adios_limit_depth(unsigned int opf, struct blk_mq_alloc_data *data) {
 	struct adios_data *ad = data->q->elevator->elevator_data;
@@ -836,7 +833,12 @@ static void adios_limit_depth(unsigned int opf, struct blk_mq_alloc_data *data) 
 	if (op_is_sync(opf) && !op_is_write(opf))
 		return;
 
-	data->shallow_depth = to_word_depth(data->hctx, ad->async_depth);
+	/*
+	 * In Linux 5.15 blk_mq_get_tag() invokes ->limit_depth() BEFORE
+	 * populating data->hctx, so never dereference data->hctx here.
+	 * Use the per-word shallow depth precomputed in adios_depth_updated().
+	 */
+	data->shallow_depth = ad->async_depth;
 }
 
 // The number of requests in the queue was notified from the block layer
@@ -844,10 +846,11 @@ static void adios_depth_updated(struct blk_mq_hw_ctx *hctx) {
 	struct request_queue *q = hctx->queue;
 	struct adios_data *ad = q->elevator->elevator_data;
 	struct blk_mq_tags *tags = hctx->sched_tags;
+	unsigned int shift = tags->bitmap_tags->sb.shift;
 
-	ad->async_depth = q->nr_requests;
+	ad->async_depth = max(1U, 3U * (1U << shift) / 4U);
 
-	sbitmap_queue_min_shallow_depth(tags->bitmap_tags, 1);
+	sbitmap_queue_min_shallow_depth(tags->bitmap_tags, ad->async_depth);
 }
 
 // Handle request merging after a merge operation
@@ -1969,8 +1972,6 @@ static struct elv_fs_entry adios_sched_attrs[] = {
 // Define the ADIOS scheduler type
 static struct elevator_type mq_adios = {
 	.ops = {
-		.next_request		= elv_rb_latter_request,
-		.former_request		= elv_rb_former_request,
 		.limit_depth		= adios_limit_depth,
 		.depth_updated		= adios_depth_updated,
 		.request_merged		= adios_request_merged,
