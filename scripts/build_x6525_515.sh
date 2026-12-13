@@ -154,6 +154,8 @@ cp -v "$OUT_DIR/arch/arm64/boot/Image.lz4" "$DIST_DIR/boot/"
 cp -v "$OUT_DIR/arch/arm64/boot/Image.gz" "$DIST_DIR/boot/"
 cp -v "$OUT_DIR/arch/arm64/boot/dts/sprd/ums9230-base.dtb" "$DIST_DIR/dtb/"
 cp -v "$OUT_DIR/arch/arm64/boot/dts/sprd/ums9230-x6525-overlay.dtbo" "$DIST_DIR/dtbo/"
+cp -v "$OUT_DIR/arch/arm64/boot/dts/sprd/ums9230-x6528-overlay.dtbo" "$DIST_DIR/dtbo/"
+cp -v "$OUT_DIR/arch/arm64/boot/dts/sprd/ums9230-x6528b-overlay.dtbo" "$DIST_DIR/dtbo/"
 
 echo "=== [3/6] Installing in-tree modules ==="
 STAGING_DIR="$OUT_DIR/modules_staging"
@@ -184,14 +186,39 @@ EOF
   sed -i 's/^obj-\$(CONFIG_UNISOC_DISP) := sprd-drm.o/sprd-drm-y += x6525_odm_stubs.o\nobj-$(CONFIG_UNISOC_DISP) := sprd-drm.o/' "$DISPC_DIR/Kbuild"
 fi
 
-# 4b) Adapt omnivision_tcm for X6525 TD4160 panels + stock hdl_firmware_00/01.img + 16-bit 8x subpixel coords + hwinfo stub
+# 4b) Adapt omnivision_tcm for X6525 + X6528/X6528B TD4160 panels + hdl_firmware_00/01/02.img + 16-bit 8x subpixel coords + hwinfo stub
 OVT_DIR="$MODULES_DIR/kernel5.15/touchscreen/odm/omnivision_tcm"
 if [ -d "$OVT_DIR" ] && [ ! -f "$OVT_DIR/x6525_hwinfo_stub.c" ]; then
-  # Stock X6525 /tran_touch: supplier-0 = TXD (hdl_firmware_00.img), supplier-1 = HX (hdl_firmware_01.img)
-  sed -i 's/"lcd_td4160_cw_old_mipi_hd"/"lcd_td4160_txd_mipi_hdp_x6525"/g' "$OVT_DIR/omnivision_tcm_core.c"
-  sed -i 's/"lcd_td4160_cw_new_mipi_hd"/"lcd_td4160_hx_mipi_hdp_x6525"/g' "$OVT_DIR/omnivision_tcm_core.c"
+  # Substring match via strstr(): matches _x6525 (Smart 8), bare (Hot 40i X6528), and _x6528b (Hot 40i NFC)
+  sed -i 's/"lcd_td4160_cw_old_mipi_hd"/"lcd_td4160_txd_mipi_hdp"/g' "$OVT_DIR/omnivision_tcm_core.c"
+  sed -i 's/"lcd_td4160_cw_new_mipi_hd"/"lcd_td4160_hx_mipi_hdp"/g' "$OVT_DIR/omnivision_tcm_core.c"
   sed -i 's/"hdl_firmware_0.img"/"hdl_firmware_00.img"/g' "$OVT_DIR/omnivision_tcm_zeroflash.c"
   sed -i 's/"hdl_firmware_1.img"/"hdl_firmware_01.img"/g' "$OVT_DIR/omnivision_tcm_zeroflash.c"
+  # Hot 40i ships hdl_firmware_02.img for HX TD4160; fall back from _01.img to _02.img automatically
+  python3 - "$OVT_DIR/omnivision_tcm_zeroflash.c" <<'PYEOF'
+import sys
+p = sys.argv[1]
+s = open(p, "r").read()
+old = (
+    "\t\tcase 1:\n"
+    "\t\t\tretval = request_firmware(&zeroflash_hcd->fw_entry,\n"
+    "\t\t\t\t\tFW_IMAGE_NAME_PANEL_CHUANGWEI_1,\n"
+    "\t\t\t\t\ttcm_hcd->pdev->dev.parent);\n"
+)
+new = (
+    "\t\tcase 1:\n"
+    "\t\t\tretval = request_firmware(&zeroflash_hcd->fw_entry,\n"
+    "\t\t\t\t\tFW_IMAGE_NAME_PANEL_CHUANGWEI_1,\n"
+    "\t\t\t\t\ttcm_hcd->pdev->dev.parent);\n"
+    "\t\t\tif (retval < 0)\n"
+    "\t\t\t\tretval = request_firmware(&zeroflash_hcd->fw_entry,\n"
+    "\t\t\t\t\t\t\"hdl_firmware_02.img\",\n"
+    "\t\t\t\t\t\ttcm_hcd->pdev->dev.parent);\n"
+)
+assert old in s, "Failed to find case 1 request_firmware in omnivision_tcm_zeroflash.c"
+open(p, "w").write(s.replace(old, new, 1))
+print("Patched omnivision_tcm_zeroflash.c: added hdl_firmware_02.img fallback for X6528/X6528B HX")
+PYEOF
   sed -i 's/msleep(10000);/msleep(2000);/g' "$OVT_DIR/omnivision_tcm_zeroflash.c"
   # Drop -DDEBUG from Kbuild so touch_report LOGD does not spam kmsg at 120Hz
   sed -i '/-DDEBUG/d' "$OVT_DIR/Kbuild"
@@ -1972,8 +1999,10 @@ fi
 echo "=== [5/6] Packaging DTB/DTBO images (stock slot B header parity) & verified module partitions ==="
 BASE_DTB="$DIST_DIR/dtb/ums9230-base.dtb"
 DTBO_FILE="$DIST_DIR/dtbo/ums9230-x6525-overlay.dtbo"
+DTBO_X6528="$DIST_DIR/dtbo/ums9230-x6528-overlay.dtbo"
+DTBO_X6528B="$DIST_DIR/dtbo/ums9230-x6528b-overlay.dtbo"
 if [ -f "$MKDTBOIMG" ]; then
-  # Stock vendor_boot_b wraps base DTB in a 1-entry mkdtboimg table (magic=0xd7b7ab1e, id=0, rev=0, page_size=2048)
+  # Stock vendor_boot wraps base DTB in a 1-entry mkdtboimg table (magic=0xd7b7ab1e, id=0, rev=0, page_size=2048)
   python3 "$MKDTBOIMG" create "$DIST_DIR/dtb/dtb-vendor_boot.img" \
     --page_size=2048 \
     "$BASE_DTB" --id=0x0 --rev=0x0
@@ -1981,10 +2010,17 @@ if [ -f "$MKDTBOIMG" ]; then
   python3 "$MKDTBOIMG" create "$DIST_DIR/dtbo/dtbo-single.img" \
     --page_size=2048 \
     "$DTBO_FILE" --id=0x00001900 --rev=0x0
-  # Multi-slot DTBO (21 entries: indices 0..20) matching stock dtbo_b.img entry[18] (id=0x1900, rev=0, custom=0)
+  # Universal 21-entry multi-device DTBO table (Infinix Smart 8 X6525 + Hot 40i X6528 + Hot 40i NFC X6528B):
+  # Unisoc LK matches sprd,sc-id across entries:
+  #   entry[0]=X6525, entry[1]=X6528, entry[2]=X6528B (fast match)
+  #   entry[17]=X6525, entry[18]=X6528B, entry[19]=X6528 (exact stock slot parity)
   MULTI_ARGS=()
   for idx in $(seq 0 20); do
-    MULTI_ARGS+=("$DTBO_FILE" "--id=0x00001900" "--rev=0x0")
+    case "$idx" in
+      1|19) MULTI_ARGS+=("$DTBO_X6528"  "--id=0x0"        "--rev=0x0") ;;
+      2|18) MULTI_ARGS+=("$DTBO_X6528B" "--id=0x0"        "--rev=0x0") ;;
+      *)    MULTI_ARGS+=("$DTBO_FILE"   "--id=0x00001900" "--rev=0x0") ;;
+    esac
   done
   python3 "$MKDTBOIMG" create "$DIST_DIR/dtbo/dtbo-x6525-multi.img" \
     --page_size=2048 \
@@ -2063,7 +2099,7 @@ vb_seeds = [
     "sprd-cpufreq-v2", "sprd-cpufreq-public", "sprd_7sreset", "sprd_uid",
     "trusty", "trusty-pm", "trusty-log", "trusty-irq", "trusty-ipc", "trusty-virtio", "sprd_shm",
     "gpio-eic-sprd", "gpio-sprd", "gpio-pmic-eic-sprd",
-    "mmc_hsq", "mmc_swcq", "sdhci-sprd",
+    "mmc_hsq", "mmc_swcq", "sdhci-sprd", "ufs_sprd",
     "sprd_pmic_syscon", "sprd_pmic_wdt", "sprd_pdbg", "sprd_power_manager",
     "unisoc-mailbox", "sprd-sipc-virt-bus", "sipc-core", "spipe", "spool", "sipx", "seth",
     "sprd_modem_loader", "usb_f_vser", "sprd_iq", "slog_bridge", "sbuf_bridge", "sblock_bridge",
@@ -2074,7 +2110,7 @@ vb_seeds = [
     "sprd-dma", "unisoc-iommu", "ion_ipc_trusty", "sprd-dmabuf", "cma_heap", "system_heap",
     "apsys-dvfs", "sprd-gsp", "sprd-drm",
     "omnivision_tcm-modules",
-    "sprd_battery_info", "sc27xx_fuel_gauge", "aw32257_charger", "sprd-charger-manager",
+    "sprd_battery_info", "sc27xx_fuel_gauge", "aw32257_charger", "sc76930_charger", "sprd-charger-manager",
     "zsmalloc", "zram",
 ]
 
@@ -2252,38 +2288,42 @@ def parse_fdt_node(data, node_name):
     return props
 
 base_syms = parse_fdt_node(open(f"{dist}/dtb/ums9230-base.dtb", "rb").read(), "__symbols__")
-ovl_fixups = parse_fdt_node(open(f"{dist}/dtbo/ums9230-x6525-overlay.dtbo", "rb").read(), "__fixups__")
-missing_fx = sorted(set(ovl_fixups) - set(base_syms))
-assert not missing_fx, f"Overlay __fixups__ missing in base DTB: {missing_fx}"
+for ovl_name, exp_hw in [
+    ("ums9230-x6525-overlay.dtbo", b"androidboot.hardware=X6525"),
+    ("ums9230-x6528-overlay.dtbo", b"androidboot.hardware=X6528"),
+    ("ums9230-x6528b-overlay.dtbo", b"androidboot.hardware=X6528B"),
+]:
+    ovl_path = f"{dist}/dtbo/{ovl_name}"
+    ovl_fixups = parse_fdt_node(open(ovl_path, "rb").read(), "__fixups__")
+    missing_fx = sorted(set(ovl_fixups) - set(base_syms))
+    assert not missing_fx, f"{ovl_name} __fixups__ missing in base DTB: {missing_fx}"
+    if shutil.which("fdtoverlay"):
+        merged_dtb = f"{out_dir}/merged_{ovl_name}.dtb"
+        subprocess.run(["fdtoverlay", "-i", f"{dist}/dtb/ums9230-base.dtb", "-o", merged_dtb, ovl_path], check=True)
+        mb = open(merged_dtb, "rb").read()
+        assert exp_hw in mb, f"Merged {ovl_name} missing {exp_hw!r}!"
+        assert b"tkv-mem@b7200000" in mb, f"Merged {ovl_name} missing tkv-mem@b7200000!"
+        print(f"  fdtoverlay merge test ({ovl_name}): PASS ({len(ovl_fixups)} fixups OK)")
 
-# Real libfdt fdtoverlay merge verification (proves LK libfdt can merge cleanly!)
-if shutil.which("fdtoverlay"):
-    merged_dtb = f"{out_dir}/merged_verify.dtb"
-    subprocess.run(["fdtoverlay", "-i", f"{dist}/dtb/ums9230-base.dtb", "-o", merged_dtb, f"{dist}/dtbo/ums9230-x6525-overlay.dtbo"], check=True)
-    mb = open(merged_dtb, "rb").read()
-    assert b"androidboot.hardware=X6525" in mb, "Merged DTB missing androidboot.hardware=X6525!"
-    assert b"tkv-mem@b7200000" in mb, "Merged DTB missing tkv-mem@b7200000!"
-    print("  fdtoverlay merge test: PASS (androidboot.hardware=X6525 & tkv-mem@b7200000 verified)")
-
-# Check wrapped vendor_boot DTB & 21-entry DTBO table
-for path, exp_cnt, exp_id in [
-    (f"{dist}/dtb/dtb-vendor_boot.img", 1, 0x0),
-    (f"{dist}/dtbo/dtbo-x6525-multi.img", 21, 0x00001900),
+# Check wrapped vendor_boot DTB & 21-entry multi-device DTBO table
+for path, exp_cnt, check_entries in [
+    (f"{dist}/dtb/dtb-vendor_boot.img", 1, [(0, 0x0)]),
+    (f"{dist}/dtbo/dtbo-x6525-multi.img", 21, [(0, 0x00001900), (1, 0x0), (2, 0x0), (17, 0x00001900), (18, 0x0), (19, 0x0)]),
 ]:
     if os.path.exists(path):
         b = open(path, "rb").read()
         m, tsz, hsz, esz, ecnt, eoff, pgsz, ver = struct.unpack(">8I", b[:32])
         assert m == 0xd7b7ab1e and ecnt == exp_cnt and pgsz == 2048 and ver == 0, f"Bad DT table {path}"
-        idx = 18 if ecnt > 18 else 0
-        _, fo, eid, erev, c0, c1, c2, c3 = struct.unpack(">8I", b[eoff+idx*esz:eoff+idx*esz+32])
-        assert eid == exp_id and erev == 0 and (c0, c1, c2, c3) == (0, 0, 0, 0), f"Bad entry[{idx}] in {path}"
-        assert struct.unpack(">I", b[fo:fo+4])[0] == 0xd00dfeed, f"Bad FDT magic in {path}"
+        for idx, exp_id in check_entries:
+            _, fo, eid, erev, c0, c1, c2, c3 = struct.unpack(">8I", b[eoff+idx*esz:eoff+idx*esz+32])
+            assert eid == exp_id and erev == 0 and (c0, c1, c2, c3) == (0, 0, 0, 0), f"Bad entry[{idx}] in {path}"
+            assert struct.unpack(">I", b[fo:fo+4])[0] == 0xd00dfeed, f"Bad FDT magic in {path}"
 
 # 3. Verify 0 duplicate WCN/GNSS modules
 assert not os.path.exists(f"{all_dir}/wcn_bsp.ko"), "Duplicate wcn_bsp.ko still present!"
 
 # 4. Verify critical boot modules are in vendor_boot and goodix_fp is in vendor_dlkm
-for req in ("sprd-pmic-spi.ko", "sc2730-regulator.ko", "sdhci-sprd.ko", "sysdump.ko", "sprd_usbpinmux.ko", "extcon-usb-gpio.ko", "sprd_power_manager.ko", "sprd-drm.ko", "unisoc_mm_reclaim.ko", "musb_sprd.ko"):
+for req in ("sprd-pmic-spi.ko", "sc2730-regulator.ko", "sdhci-sprd.ko", "ufs_sprd.ko", "aw32257_charger.ko", "sc76930_charger.ko", "sysdump.ko", "sprd_usbpinmux.ko", "extcon-usb-gpio.ko", "sprd_power_manager.ko", "sprd-drm.ko", "unisoc_mm_reclaim.ko", "musb_sprd.ko"):
     assert req in vb_set, f"CRITICAL: {req} missing from vendor_boot!"
 assert "goodix_fp.ko" in vd_set, "CRITICAL: goodix_fp.ko missing from vendor_dlkm!"
 

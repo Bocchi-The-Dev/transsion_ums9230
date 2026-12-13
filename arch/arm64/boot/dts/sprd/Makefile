@@ -60,7 +60,9 @@ dtb-$(CONFIG_ARCH_SPRD) += \
 	uis7863-6h10-go-overlay.dtbo \
 	uis7865-6h10-go-overlay.dtbo \
 	ums9230-14c10-go-overlay.dtbo \
-	ums9230-x6525-overlay.dtbo
+	ums9230-x6525-overlay.dtbo \
+	ums9230-x6528-overlay.dtbo \
+	ums9230-x6528b-overlay.dtbo
 
 ums9230-1h10-overlay.dtbo-base := ums9230-base.dtb
 ums9230-1h10_go-overlay.dtbo-base := ums9230-base.dtb
@@ -90,6 +92,8 @@ uis7863-6h10-go-overlay.dtbo-base := ums9230-base.dtb
 uis7865-6h10-go-overlay.dtbo-base := ums9230-base.dtb
 ums9230-14c10-go-overlay.dtbo-base := ums9230-base.dtb
 ums9230-x6525-overlay.dtbo-base := ums9230-base.dtb
+ums9230-x6528-overlay.dtbo-base := ums9230-base.dtb
+ums9230-x6528b-overlay.dtbo-base := ums9230-base.dtb
 endif
 
 ifeq ($(BSP_BUILD_FAMILY),qogirn6pro)

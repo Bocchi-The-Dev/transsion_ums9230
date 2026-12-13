@@ -131,3 +131,4 @@ obj-$(CONFIG_WIRELESS_CHARGER_NU1619)	+= nu1619_wireless_charger.o
 obj-$(CONFIG_WIRELESS_CHARGER_SY65153)	+= sy65153_wireless_charger.o
 obj-$(CONFIG_CHARGER_ETA6937)	+= eta6937-charger.o
 obj-$(CONFIG_CHARGER_SGM41512) += sgm41512_chg.o
+obj-$(CONFIG_CHARGER_SC76930)	+= sc76930_charger.o
