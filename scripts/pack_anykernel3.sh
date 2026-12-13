@@ -359,48 +359,100 @@ find_part_block() {
 }
 
 write_block_img() {
-  local img="\$1" blk="\$2" label="\$3" isro imgsz blksz;
+  local img="\$1" blk="\$2" label="\$3" isro imgsz blksz dd_err;
   imgsz=\$(wc -c < "\$img");
   blksz=\$(blockdev --getsize64 "\$blk" 2>/dev/null || wc -c < "\$blk");
   if [ "\$imgsz" -gt "\$blksz" ]; then
     abort "\$label image (\$imgsz B) exceeds partition (\$blksz B)!";
   fi;
   isro=\$(blockdev --getro "\$blk" 2>/dev/null || echo 0);
+  blockdev --setrw /dev/block/by-name/super 2>/dev/null || true;
+  blockdev --setrw /dev/block/bootdevice/by-name/super 2>/dev/null || true;
   blockdev --setrw "\$blk" 2>/dev/null || true;
-  dd if="\$img" of="\$blk" bs=1048576 || abort "Failed writing \$label to \$blk!";
+  dd_err=\$(dd if="\$img" of="\$blk" bs=4096 2>&1) || abort "Failed writing \$label to \$blk: \$dd_err";
   sync;
   [ "\$isro" = "1" ] && blockdev --setro "\$blk" 2>/dev/null || true;
 }
 
 # ============================================================================
-# [0/4] Pre-flight vendor_dlkm\${SLOT} (safe live-Android & recovery handling)
+# [0/4] Pre-flight vendor_dlkm\${SLOT} (ensure RW mapping + 4KB write probe)
 # ============================================================================
 VD_IMG_SZ=\$(wc -c < "\$AKHOME/vendor_dlkm.img");
+VD_REPLACE=0;
+probe_block_rw() {
+  local b="\$1" err;
+  blockdev --setrw /dev/block/by-name/super 2>/dev/null || true;
+  blockdev --setrw /dev/block/bootdevice/by-name/super 2>/dev/null || true;
+  blockdev --setrw "\$b" 2>/dev/null || true;
+  dd if="\$b" of="\$AKHOME/_vd_probe" bs=4096 count=1 2>/dev/null || return 1;
+  [ -s "\$AKHOME/_vd_probe" ] || return 1;
+  err=\$(dd if="\$AKHOME/_vd_probe" of="\$b" bs=4096 count=1 conv=notrunc 2>&1) || {
+    rm -f "\$AKHOME/_vd_probe";
+    ui_print "  -> Write probe on \$b failed: \$err";
+    return 1;
+  };
+  rm -f "\$AKHOME/_vd_probe";
+  return 0;
+}
+
 umount /vendor_dlkm 2>/dev/null || true;
+[ -x "\$BIN/httools_static" ] && "\$BIN/httools_static" umount vendor_dlkm 2>/dev/null || true;
+blockdev --setrw /dev/block/by-name/super 2>/dev/null || true;
+blockdev --setrw /dev/block/bootdevice/by-name/super 2>/dev/null || true;
 VD_BLK=\$(find_part_block vendor_dlkm || true);
-if [ -z "\$VD_BLK" ] && [ -x "\$BIN/lptools_static" ]; then
-  "\$BIN/lptools_static" map "vendor_dlkm\${SLOT}" 2>/dev/null || true;
-  VD_BLK=\$(find_part_block vendor_dlkm || true);
+VD_BLK_SZ=0;
+[ -n "\$VD_BLK" ] && VD_BLK_SZ=\$(blockdev --getsize64 "\$VD_BLK" 2>/dev/null || echo 0);
+
+# 1. Always unmap -> resize (if needed) -> map RW via lptools_static BEFORE touching boot!
+#    (Stock XOS 13 OrangeFox maps vendor_dlkm with DM_READONLY_FLAG so blockdev --setrw
+#    alone lets open() pass but rejects actual dd writes!)
+if [ -x "\$BIN/lptools_static" ]; then
+  [ -e /dev/block/mapper/vendor_dlkm-verity ] && "\$BIN/lptools_static" unmap vendor_dlkm-verity 2>/dev/null || true;
+  if "\$BIN/lptools_static" unmap "vendor_dlkm\${SLOT}" 2>/dev/null || [ -z "\$VD_BLK" ]; then
+    if [ "\$VD_IMG_SZ" -gt "\$VD_BLK_SZ" ]; then
+      ui_print "  -> Resizing logical vendor_dlkm\${SLOT} (\$VD_BLK_SZ -> \$VD_IMG_SZ)...";
+      "\$BIN/lptools_static" unlimited-group 2>/dev/null || true;
+      "\$BIN/lptools_static" resize "vendor_dlkm\${SLOT}" "\$VD_IMG_SZ" 2>/dev/null || true;
+    fi;
+    ui_print "  -> Mapping vendor_dlkm\${SLOT} RW via lptools...";
+    "\$BIN/lptools_static" map "vendor_dlkm\${SLOT}" 2>/dev/null || true;
+    VD_BLK=\$(find_part_block vendor_dlkm || true);
+  fi;
 fi;
+
+# 2. Verify size + actual REQ_OP_WRITE via idempotent 4KB read/write-back probe
+VD_RW_OK=0;
 if [ -n "\$VD_BLK" ]; then
-  blockdev --setrw "\$VD_BLK" 2>/dev/null || true;
   VD_BLK_SZ=\$(blockdev --getsize64 "\$VD_BLK" 2>/dev/null || echo 0);
-  if [ "\$VD_IMG_SZ" -gt "\$VD_BLK_SZ" ] || ! ( : >> "\$VD_BLK" ) 2>/dev/null; then
-    if [ -x "\$BIN/lptools_static" ]; then
-      ui_print "  -> Remapping vendor_dlkm\${SLOT} RW (\$VD_BLK_SZ -> \$VD_IMG_SZ)...";
-      umount /vendor_dlkm 2>/dev/null || true;
-      "\$BIN/lptools_static" unmap "vendor_dlkm\${SLOT}" 2>/dev/null || true;
-      if [ "\$VD_IMG_SZ" -gt "\$VD_BLK_SZ" ]; then
-        "\$BIN/lptools_static" resize "vendor_dlkm\${SLOT}" "\$VD_IMG_SZ" || abort "Cannot resize vendor_dlkm\${SLOT} while Android is running! Flash this zip in OrangeFox/TWRP recovery instead.";
+  if [ "\$VD_IMG_SZ" -le "\$VD_BLK_SZ" ] && probe_block_rw "\$VD_BLK"; then
+    VD_RW_OK=1;
+  fi;
+fi;
+
+# 3. Fallback (LP_PARTITION_ATTR_READONLY persisted / busy or undersized super partition):
+#    Allocate a fresh RW logical partition vendor_dlkm_ak3 in super now, probe it,
+#    and atomically replace vendor_dlkm\${SLOT} ONLY in [4/4] after writing vendor_dlkm.img!
+if [ "\$VD_RW_OK" = "0" ] && [ -x "\$BIN/lptools_static" ]; then
+  ui_print "  -> Falling back to fresh RW super partition (vendor_dlkm_ak3)...";
+  "\$BIN/lptools_static" remove vendor_dlkm_ak3 2>/dev/null || true;
+  "\$BIN/lptools_static" clear-cow 2>/dev/null || true;
+  "\$BIN/lptools_static" unlimited-group 2>/dev/null || true;
+  if "\$BIN/lptools_static" create vendor_dlkm_ak3 "\$VD_IMG_SZ"; then
+    "\$BIN/lptools_static" unmap vendor_dlkm_ak3 2>/dev/null || true;
+    if "\$BIN/lptools_static" map vendor_dlkm_ak3; then
+      VD_BLK="/dev/block/mapper/vendor_dlkm_ak3";
+      if [ -e "\$VD_BLK" ] && probe_block_rw "\$VD_BLK"; then
+        VD_RW_OK=1;
+        VD_REPLACE=1;
+        ui_print "  -> Fresh RW vendor_dlkm_ak3 ready (\$VD_IMG_SZ bytes)!";
       fi;
-      "\$BIN/lptools_static" map "vendor_dlkm\${SLOT}" || abort "Cannot remap vendor_dlkm\${SLOT} RW while Android is running! Flash this zip in OrangeFox/TWRP recovery instead.";
-      VD_BLK=\$(find_part_block vendor_dlkm) || abort "vendor_dlkm\${SLOT} disappeared after remap!";
-      blockdev --setrw "\$VD_BLK" 2>/dev/null || true;
     fi;
   fi;
-  if ! ( : >> "\$VD_BLK" ) 2>/dev/null; then
-    abort "vendor_dlkm\${SLOT} is locked read-only by live Android! Nothing was modified — please flash this zip in OrangeFox/TWRP recovery.";
-  fi;
+fi;
+
+if [ "\$VD_RW_OK" = "0" ]; then
+  [ -x "\$BIN/lptools_static" ] && "\$BIN/lptools_static" remove vendor_dlkm_ak3 2>/dev/null || true;
+  abort "vendor_dlkm\${SLOT} is not writable (blk=\${VD_BLK:-none}, sz=\${VD_BLK_SZ:-0}, need=\${VD_IMG_SZ})! Nothing was modified — flash vendor_dlkm.img via fastbootd or reboot recovery.";
 fi;
 
 # ============================================================================
@@ -587,7 +639,11 @@ ui_print "  -> dtbo\${SLOT} flashed & AVBf-verified!";
 # ============================================================================
 ui_print " ";
 ui_print "[4/4] Flashing vendor_dlkm\${SLOT} (EROFS 5.15 modules)...";
-if [ -n "\$VD_BLK" ]; then
+if [ "\$VD_REPLACE" = "1" ]; then
+  write_block_img "\$AKHOME/vendor_dlkm.img" "\$VD_BLK" "vendor_dlkm_ak3";
+  "\$BIN/lptools_static" replace vendor_dlkm_ak3 "vendor_dlkm\${SLOT}" || abort "Failed replacing vendor_dlkm\${SLOT} in super!";
+  ui_print "  -> vendor_dlkm\${SLOT} replaced & flashed cleanly in super!";
+elif [ -n "\$VD_BLK" ]; then
   write_block_img "\$AKHOME/vendor_dlkm.img" "\$VD_BLK" "vendor_dlkm\${SLOT}";
   ui_print "  -> vendor_dlkm\${SLOT} flashed cleanly!";
 else

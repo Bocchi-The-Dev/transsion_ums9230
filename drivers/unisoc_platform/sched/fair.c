@@ -4,6 +4,7 @@
  */
 
 #include <linux/reciprocal_div.h>
+#include <linux/pulsecore.h>
 #include <trace/hooks/binder.h>
 #include <trace/hooks/sched.h>
 #include "uni_sched.h"
@@ -174,6 +175,11 @@ static void check_for_task_rotation(struct rq *src_rq)
 		    task_fits_capacity(curr_task, capacity_of(i), i))
 			continue;
 
+#ifdef CONFIG_PULSECORE
+		if (pulsecore_cass_prefer_little(curr_task))
+			continue;
+#endif
+
 		uni_tsk = (struct uni_task_struct *) curr_task->android_vendor_data1;
 		wait = wc - uni_tsk->last_enqueue_ts;
 		if (wait > max_wait) {
@@ -193,6 +199,13 @@ static void check_for_task_rotation(struct rq *src_rq)
 
 		if (!is_fair_task(rq->curr))
 			continue;
+
+#ifdef CONFIG_PULSECORE
+		if (pulsecore_is_render_thread(rq->curr) ||
+		    pulsecore_binderpulse_is_vip(rq->curr) ||
+		    pulsecore_is_audio_thread(rq->curr))
+			continue;
+#endif
 
 		if (rq->nr_running > 1)
 			continue;
@@ -218,7 +231,14 @@ static void check_for_task_rotation(struct rq *src_rq)
 	if (is_fair_task(dst_rq->curr) &&
 		!src_rq->active_balance && !dst_rq->active_balance &&
 		cpumask_test_cpu(dst_cpu, src_rq->curr->cpus_ptr) &&
-		cpumask_test_cpu(src_cpu, dst_rq->curr->cpus_ptr)) {
+		cpumask_test_cpu(src_cpu, dst_rq->curr->cpus_ptr)
+#ifdef CONFIG_PULSECORE
+		&& !pulsecore_cass_prefer_little(src_rq->curr)
+		&& !pulsecore_is_render_thread(dst_rq->curr)
+		&& !pulsecore_binderpulse_is_vip(dst_rq->curr)
+		&& !pulsecore_is_audio_thread(dst_rq->curr)
+#endif
+		) {
 
 		get_task_struct(src_rq->curr);
 		get_task_struct(dst_rq->curr);
@@ -584,10 +604,38 @@ static int walt_find_energy_efficient_cpu(struct task_struct *p, int prev_cpu, i
 	boosted = (task_boost > 0) || uclamp_boosted(p);
 	blocked = (task_boost < 0) || uclamp_blocked(p);
 
+#ifdef CONFIG_PULSECORE
+	{
+		unsigned int pc_uc = pulsecore_cass_uclamp_min(p);
+		bool pc_vip = pulsecore_is_render_thread(p) ||
+			      pulsecore_binderpulse_is_vip(p) ||
+			      pulsecore_is_audio_thread(p);
+
+		if (pc_uc > uclamp_util)
+			uclamp_util = pc_uc;
+		if (pc_vip || pc_uc > 0) {
+			latency_sensitive = true;
+			boosted = true;
+			blocked = false;
+		} else if (!boosted && pulsecore_cass_prefer_little(p)) {
+			blocked = true;
+		}
+	}
+#endif
+
 	trace_sched_feec_task_info(p, prev_cpu, walt_task_util(p), task_boost,
 				   uclamp_util, boosted, latency_sensitive, blocked);
 
-	if (sched_custom_scene(SCENE_LAUNCH) && test_vip_task(p)) {
+	if ((sched_custom_scene(SCENE_LAUNCH)
+#ifdef CONFIG_PULSECORE
+	     || pulsecore_framepulse_launch_active()
+#endif
+	    ) && (test_vip_task(p)
+#ifdef CONFIG_PULSECORE
+	     || pulsecore_is_render_thread(p)
+	     || pulsecore_binderpulse_is_vip(p)
+#endif
+	    )) {
 		if ((uni_tsk->vip_params & SCHED_BINDER_TYPE) && (uni_tsk->binder_from_cpu != -1)) {
 			target = uni_tsk->binder_from_cpu;
 			goto unlock;
@@ -599,8 +647,12 @@ static int walt_find_energy_efficient_cpu(struct task_struct *p, int prev_cpu, i
 		}
 
 		target = select_best_performance_cpu_for_vip(p, uclamp_util);
-		if (target != -1)
+		if (target != -1) {
+#ifdef CONFIG_PULSECORE_FRAMEPULSE
+			pulsecore_framepulse_note_vip_cpu(target);
+#endif
 			goto unlock;
+		}
 	}
 
 	for (; pd; pd = pd->next) {
@@ -806,6 +858,12 @@ static void walt_select_task_rq_fair(void *data, struct task_struct *p, int prev
 	sync = (wake_flags & WF_SYNC) && !(current->flags & PF_EXITING);
 
 	*target_cpu = walt_find_energy_efficient_cpu(p, prev_cpu, sync);
+#ifdef CONFIG_PULSECORE_FRAMEPULSE
+	if (*target_cpu >= 0 &&
+	    (pulsecore_is_render_thread(p) || pulsecore_binderpulse_is_vip(p) ||
+	     pulsecore_is_audio_thread(p)))
+		pulsecore_framepulse_note_vip_cpu(*target_cpu);
+#endif
 }
 
 /*

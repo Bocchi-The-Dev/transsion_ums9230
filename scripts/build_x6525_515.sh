@@ -2303,16 +2303,26 @@ for l in vd_dep_lines:
 print(f"PASS! All verification checks succeeded: {len(all_mods)} modules (vendor_boot={len(vb_set)}, vendor_dlkm={len(vd_set)}), 0 dep/order bugs, {len(ovl_fixups)}/{len(ovl_fixups)} DT fixups OK!")
 PYEOF
 
-# Build ready-to-flash EROFS vendor_dlkm.img (matching stock /dev/block/dm-6 EROFS LZ4)
+# Build ready-to-flash EROFS vendor_dlkm.img (matching stock /dev/block/dm-6 EROFS LZ4,
+# with root ownership and AOSP SELinux file_contexts so SELinux-enforcing Stock ROMs load modules!)
 if command -v mkfs.erofs >/dev/null 2>&1; then
   VD_IMG_ROOT="$OUT_DIR/vendor_dlkm_root"
+  VD_FC="$OUT_DIR/vendor_dlkm_file_contexts"
   rm -rf "$VD_IMG_ROOT"
   mkdir -p "$VD_IMG_ROOT/lib/modules"
   cp -a "$DIST_DIR/modules/vendor_dlkm/." "$VD_IMG_ROOT/lib/modules/"
-  mkfs.erofs -zlz4hc -T 0 "$DIST_DIR/vendor_dlkm/vendor_dlkm.img" "$VD_IMG_ROOT" \
-    || mkfs.erofs -zlz4 -T 0 "$DIST_DIR/vendor_dlkm/vendor_dlkm.img" "$VD_IMG_ROOT"
+  find "$VD_IMG_ROOT" -type d -exec chmod 0755 {} +
+  find "$VD_IMG_ROOT" -type f -exec chmod 0644 {} +
+  cat > "$VD_FC" <<'FCEOF'
+/.*               u:object_r:vendor_file:s0
+/                 u:object_r:vendor_file:s0
+/etc(/.*)?        u:object_r:vendor_configs_file:s0
+FCEOF
+  mkfs.erofs -zlz4hc -T 0 --all-root --file-contexts="$VD_FC" "$DIST_DIR/vendor_dlkm/vendor_dlkm.img" "$VD_IMG_ROOT" \
+    || mkfs.erofs -zlz4 -T 0 --all-root --file-contexts="$VD_FC" "$DIST_DIR/vendor_dlkm/vendor_dlkm.img" "$VD_IMG_ROOT"
+  python3 -c 'import sys; d=open(sys.argv[1],"rb").read(); assert b"u:object_r:vendor_file:s0" in d, "vendor_dlkm.img missing SELinux label!"' "$DIST_DIR/vendor_dlkm/vendor_dlkm.img"
   VD_SZ=$(stat -c%s "$DIST_DIR/vendor_dlkm/vendor_dlkm.img")
-  echo "Built EROFS vendor_dlkm.img: $VD_SZ bytes (stock vendor_dlkm_b partition = 9555968 bytes)"
+  echo "Built SELinux-labeled EROFS vendor_dlkm.img: $VD_SZ bytes (stock vendor_dlkm_b partition = 9555968 bytes)"
   if [ "$VD_SZ" -gt 9555968 ]; then
     echo "WARNING: vendor_dlkm.img ($VD_SZ) exceeds stock vendor_dlkm_b size (9555968)!"
   fi
