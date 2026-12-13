@@ -284,6 +284,14 @@ struct adios_data {
 	struct request_queue *queue;
 };
 
+/*
+ * Shared global slab caches (created once in adios_init): Android GKI builds
+ * disable CONFIG_SLAB_MERGE_DEFAULT, so per-queue kmem_cache_create() with a
+ * fixed name fails with -EEXIST in sysfs on the second block queue.
+ */
+static struct kmem_cache *adios_rq_data_cache;
+static struct kmem_cache *adios_dl_group_cache;
+
 // List of requests with the same deadline in the deadline-sorted tree
 struct dl_group {
 	struct rb_node node;
@@ -1018,6 +1026,10 @@ static void adios_prepare_request(struct request *rq) {
 	struct adios_rq_data *rd;
 
 	rd = mempool_alloc(ad->rq_data_pool, GFP_ATOMIC);
+	if (unlikely(!rd)) {
+		rq->elv.priv[0] = NULL;
+		return;
+	}
 	memset(rd, 0, sizeof(*rd));
 	rd->rq = rq;
 	rq->elv.priv[0] = rd;
@@ -1461,30 +1473,16 @@ static int adios_init_sched(struct request_queue *q, struct elevator_type *e) {
 		goto put_eq;
 	}
 
-	// Create a memory pool for adios_rq_data
-	ad->rq_data_cache = kmem_cache_create("adios_rq_data",
-						sizeof(struct adios_rq_data),
-						0, SLAB_HWCACHE_ALIGN, NULL);
-	if (!ad->rq_data_cache) {
-		pr_err("adios: Failed to create rq_data_cache\n");
-		goto free_ad;
-	}
-
+	// Reuse global slab caches (safe under CONFIG_SLAB_MERGE_DEFAULT=n)
+	ad->rq_data_cache = adios_rq_data_cache;
 	ad->rq_data_pool = mempool_create_slab_pool(
 						q->nr_requests, ad->rq_data_cache);
 	if (!ad->rq_data_pool) {
 		pr_err("adios: Failed to create rq_data_pool\n");
-		goto destroy_rq_data_cache;
+		goto free_ad;
 	}
 
-	/* Create a memory pool for dl_group */
-	ad->dl_group_pool = kmem_cache_create("dl_group_pool",
-						sizeof(struct dl_group),
-						0, SLAB_HWCACHE_ALIGN, NULL);
-	if (!ad->dl_group_pool) {
-		pr_err("adios: Failed to create dl_group_pool\n");
-		goto destroy_rq_data_pool;
-	}
+	ad->dl_group_pool = adios_dl_group_cache;
 
 	for (i = 0; i < ADIOS_PQ_LEVELS; i++)
 		INIT_LIST_HEAD(&ad->prio_queue[i]);
@@ -1502,7 +1500,7 @@ static int adios_init_sched(struct request_queue *q, struct elevator_type *e) {
 	ad->aggr_buckets = kzalloc(sizeof(*ad->aggr_buckets), GFP_KERNEL);
 	if (!ad->aggr_buckets) {
 		pr_err("adios: Failed to allocate aggregation buckets\n");
-		goto destroy_dl_group_pool;
+		goto destroy_rq_data_pool;
 	}
 
 	ad->pcpu_completion = alloc_percpu(struct adios_pcpu_completion);
@@ -1587,12 +1585,8 @@ free_buckets:
 	free_percpu(ad->pcpu_completion);
 free_aggr_buckets:
 	kfree(ad->aggr_buckets);
-destroy_dl_group_pool:
-	kmem_cache_destroy(ad->dl_group_pool);
 destroy_rq_data_pool:
 	mempool_destroy(ad->rq_data_pool);
-destroy_rq_data_cache:
-	kmem_cache_destroy(ad->rq_data_cache);
 free_ad:
 	kfree(ad);
 put_eq:
@@ -1627,11 +1621,6 @@ static void adios_exit_sched(struct elevator_queue *e) {
 	kfree(ad->aggr_buckets);
 
 	mempool_destroy(ad->rq_data_pool);
-	kmem_cache_destroy(ad->rq_data_cache);
-
-	if (ad->dl_group_pool)
-		kmem_cache_destroy(ad->dl_group_pool);
-
 	kfree(ad);
 }
 
@@ -2008,14 +1997,42 @@ MODULE_ALIAS("mq-adios-iosched");
 
 // Initialize the ADIOS scheduler module
 static int __init adios_init(void) {
+	int ret;
+
+	adios_rq_data_cache = kmem_cache_create("adios_rq_data",
+						sizeof(struct adios_rq_data),
+						0, SLAB_HWCACHE_ALIGN, NULL);
+	if (!adios_rq_data_cache)
+		return -ENOMEM;
+
+	adios_dl_group_cache = kmem_cache_create("adios_dl_group",
+						 sizeof(struct dl_group),
+						 0, SLAB_HWCACHE_ALIGN, NULL);
+	if (!adios_dl_group_cache) {
+		kmem_cache_destroy(adios_rq_data_cache);
+		adios_rq_data_cache = NULL;
+		return -ENOMEM;
+	}
+
 	printk(KERN_INFO "%s %s by %s\n",
 		ADIOS_PROGNAME, ADIOS_VERSION, ADIOS_AUTHOR);
-	return elv_register(&mq_adios);
+	ret = elv_register(&mq_adios);
+	if (ret) {
+		kmem_cache_destroy(adios_dl_group_cache);
+		kmem_cache_destroy(adios_rq_data_cache);
+		adios_dl_group_cache = NULL;
+		adios_rq_data_cache = NULL;
+	}
+	return ret;
 }
 
 // Exit the ADIOS scheduler module
 static void __exit adios_exit(void) {
 	elv_unregister(&mq_adios);
+	kmem_cache_destroy(adios_dl_group_cache);
+	kmem_cache_destroy(adios_rq_data_cache);
+	adios_dl_group_cache = NULL;
+	adios_rq_data_cache = NULL;
 }
 
 module_init(adios_init);

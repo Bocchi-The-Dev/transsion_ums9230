@@ -9,9 +9,9 @@
 #include <linux/pm_qos.h>
 #include <linux/thermal.h>
 
-static char *dvfs_version = "T616";
+static char *dvfs_version = "none";
 module_param(dvfs_version, charp, 0444);
-MODULE_PARM_DESC(dvfs_version, "Unisoc SIP DVFS chip version string (default T616; use auto for /hwfeature/auto/efuse)");
+MODULE_PARM_DESC(dvfs_version, "Optional Unisoc SIP DVFS chip version string (default none; set auto for /hwfeature/auto/efuse or T606/T616)");
 
 #define low_check(temp)		((int)(temp) < (int)DVFS_TEMP_LOW_LIMIT)
 #define upper_check(temp)	((int)(temp) >= (int)DVFS_TEMP_UPPER_LIMIT)
@@ -855,13 +855,15 @@ static int sprd_cluster_props_init(struct cluster_info *cluster)
 	}
 
 	if (cluster->version_set &&
+	    dvfs_version && dvfs_version[0] && strcmp(dvfs_version, "none") &&
 	    of_property_read_bool(cluster->node, "sprd,multi-version")) {
 		const char *ver_str = dvfs_version;
 		char ver_buf[8] = {0};
 
-		if (!ver_str || !ver_str[0] || !strcmp(ver_str, "auto")) {
+		if (!strcmp(ver_str, "auto")) {
 			struct device_node *hwf = of_find_node_by_path("/hwfeature/auto");
 
+			ver_str = NULL;
 			if (!IS_ERR_OR_NULL(hwf)) {
 				const char *efuse = of_get_property(hwf, "efuse", NULL);
 

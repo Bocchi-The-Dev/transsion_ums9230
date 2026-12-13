@@ -551,27 +551,3 @@
 &sprd_wlan {
 	sprd,enable-chr;
 };
-
-&cache_efuse {
-	dvfs_bin_cpu0: dvfs-bin-cpu0@17 {
-		reg = <0x17 0x4>;
-		bits = <0 3>;
-	};
-
-	dvfs_bin_cpu1: dvfs-bin-cpu1@1b {
-		reg = <0x1b 0x4>;
-		bits = <0 3>;
-	};
-};
-
-&cpufreq_clus0 {
-	nvmem-cells = <&dvfs_bin_cpu0>;
-	nvmem-cell-names = "dvfs_bin";
-	sprd,multi-version;
-};
-
-&cpufreq_clus1 {
-	nvmem-cells = <&dvfs_bin_cpu1>;
-	nvmem-cell-names = "dvfs_bin";
-	sprd,multi-version;
-};
