@@ -19,7 +19,7 @@
 					sprd,lcm_ic_inch = "6.56";
 					sprd,width-mm = <68>;
 					sprd,height-mm = <152>;
-					sprd,esd-check-enable = <1>;
+					sprd,esd-check-enable = <0>;
 					sprd,esd-check-mode = <2>;
 					sprd,esd-check-period = <2000>;
 					sprd,esd-check-num = <3>;
@@ -169,9 +169,10 @@
 					sprd,sleep-out-command = [13 78 00 01 11 13 14 00 01 29];
 					sprd,oled-backlight-close = [39 00 00 03 51 00 00 23 00 00 02 53 24 23 00 00 02 55 00];
 					sprd,dimming-enable-open = <0x23000002 0x532c2300 152835>;
+					sprd,use-dcs-write;
 					display-timings {
-						native-mode = <4>;
-						timing0 {
+						native-mode = <&lcd_ft8057s_dpt_mipi_hdp_timing0>;
+						lcd_ft8057s_dpt_mipi_hdp_timing0: timing0 {
 							clock-frequency = <153600000>;
 							hactive = <720>;
 							vactive = <1612>;
@@ -182,7 +183,7 @@
 							hsync-len = <4>;
 							vsync-len = <6>;
 						};
-						timing1 {
+						lcd_ft8057s_dpt_mipi_hdp_timing1: timing1 {
 							clock-frequency = <153600000>;
 							hactive = <720>;
 							vactive = <1612>;
@@ -195,17 +196,10 @@
 						};
 					};
 					oled-backlight {
-						default-brightness = <2650>;
-						sprd,max-level = <4095>;
-						brightness-levels = <
-							0x39000003 0x51000039 849 997632
-							217344 255393792 55640079 0x39000003
-							0x51000f39 849 997632 217344
-							255393792 55640079 0x39000003 0x51000f39
-							849 997632 217344 255393792
-							55640079 0x39000003 0x51000f39 849
-							997632 217344 255393792 55640079
-						>;
+						brightness-levels = [39 00 00 03 51 00 00];
+						default-brightness = <0xa5a>;
+						default-brightness-level = <2650>;
+						sprd,max-level = <0xfff>;
 					};
 				};
 			};
