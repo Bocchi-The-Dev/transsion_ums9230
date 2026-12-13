@@ -317,9 +317,11 @@ static void sc76930_wdt_work(struct work_struct *work)
 {
 	struct sc76930_charger_info *info =
 		container_of(work, struct sc76930_charger_info, wdt_work.work);
+	bool present;
 
 	mutex_lock(&info->lock);
-	if (info->charging || info->bypass_charging) {
+	present = info->usb_phy && (info->usb_phy->chg_state == USB_CHARGER_PRESENT);
+	if (info->charging || (info->bypass_charging && present)) {
 		sc76930_kick_wdt(info);
 		schedule_delayed_work(&info->wdt_work, msecs_to_jiffies(SC76930_WDT_FEED_MS));
 	}
