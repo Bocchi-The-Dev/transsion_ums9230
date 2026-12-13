@@ -292,7 +292,7 @@ echo "=== [AK3 4/5] Copying 5.15 kernel, DTB, modules, and vendor_dlkm ==="
 cp "$AVBF_SH" "$PKGROOT/tools/ak3_avbfooter"
 chmod 755 "$PKGROOT/tools/ak3_avbfooter"
 cp "$DIST_DIR/boot/Image" "$PKGROOT/Image"
-cp "$DIST_DIR/dtb/dtb-vendor_boot.img" "$PKGROOT/dtb"
+cp "$DIST_DIR/dtb/dtb-vendor_boot.img" "$PKGROOT/x6525_dtb.img"
 cp "$DIST_DIR/vendor_dlkm/vendor_dlkm.img" "$PKGROOT/vendor_dlkm.img"
 
 mkdir -p "$PKGROOT/x6525_modules/vendor_boot" "$PKGROOT/x6525_modules/vendor_dlkm"
@@ -503,7 +503,10 @@ case \$? in
 esac;
 
 # Replace wrapped DTB (0xd7b7ab1e)
-cp -f "\$AKHOME/dtb" dtb || abort "Failed replacing vendor_boot DTB!";
+DTB_SRC="\$AKHOME/x6525_dtb.img";
+[ -f "\$DTB_SRC" ] || DTB_SRC="\$AKHOME/dtb";
+[ -f "\$DTB_SRC" ] || DTB_SRC="\$AKHOME/vendor_boot-files/dtb";
+cp -f "\$DTB_SRC" dtb || abort "Failed replacing vendor_boot DTB!";
 
 # Ensure 5.15 bootargs in vendor_boot header cmdline (idempotent, no duplicates)
 if [ -f header ]; then

@@ -1905,9 +1905,23 @@ MALI_LOG="$DIST_DIR/logs/ext_gpu_natt_mali.log"
 rm -f "$MALI_DIR"/*.mod.c "$MALI_DIR"/*.mod.o "$MALI_DIR"/*.mod \
   "$MALI_DIR/hw_access/backend/mali_kbase_hw_access_model_linux.o"
 sed -i '/^    mali_power_gpu_work_period_trace.o \\$/d' "$MALI_DIR/Kbuild" || true
-# Default 23100000.gpu to PulseCore's pulsegpu governor at boot (simple_ondemand remains available)
+# Default 23100000.gpu to PulseCore's pulsegpu governor at boot & upgrade to Full FEAS 20 ms polling
 if [ -f "$MALI_DIR/backend/gpu/mali_kbase_devfreq.c" ]; then
   sed -i 's/devfreq_add_device(kbdev->dev, dp, "simple_ondemand", data)/devfreq_add_device(kbdev->dev, dp, "pulsegpu", data)/g' "$MALI_DIR/backend/gpu/mali_kbase_devfreq.c"
+  sed -i 's/dp->polling_ms = 100;/dp->polling_ms = 20;/g' "$MALI_DIR/backend/gpu/mali_kbase_devfreq.c"
+fi
+# Trim per-context Mali RAM hoarding (64MB -> 8MB kctx, 64MB -> 32MB kbdev) for 4GB RAM headroom
+if [ -f "$MALI_DIR/mali_kbase_mem.h" ]; then
+  sed -i 's/#define KBASE_MEM_POOL_MAX_SIZE_KBDEV (SZ_64M >> PAGE_SHIFT)/#define KBASE_MEM_POOL_MAX_SIZE_KBDEV (SZ_32M >> PAGE_SHIFT)/g' "$MALI_DIR/mali_kbase_mem.h"
+  sed -i 's/#define KBASE_MEM_POOL_MAX_SIZE_KCTX (SZ_64M >> PAGE_SHIFT)/#define KBASE_MEM_POOL_MAX_SIZE_KCTX (SZ_8M >> PAGE_SHIFT)/g' "$MALI_DIR/mali_kbase_mem.h"
+fi
+# Silence hot-path per-frame GPU_DVFS printk(KERN_ERR/KERN_INFO) spam in qogirl6 platform driver
+MALI_QOGIRL6="$MODULES_DIR/kernel5.15/gpu/sprd/natt/platform/qogirl6/mali_kbase_config_qogirl6.c"
+if [ -f "$MALI_QOGIRL6" ]; then
+  sed -i \
+    -e 's/printk(KERN_ERR "mali GPU_DVFS /pr_debug("mali GPU_DVFS /g' \
+    -e 's/printk(KERN_INFO "GPU_DVFS /pr_debug("GPU_DVFS /g' \
+    "$MALI_QOGIRL6"
 fi
 if make "${MAKE_FLAGS[@]}" -j"$JOBS" \
   "M=$MALI_DIR" \

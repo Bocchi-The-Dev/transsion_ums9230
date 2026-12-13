@@ -45,7 +45,8 @@
 #define PGPU_GAME_FLOOR_BUSY	25U	/* real 3D frame load (not 2D redraw) */
 #define PGPU_BOUND_BUSY_HI	85U	/* GPU-bound enter threshold (%) */
 #define PGPU_BOUND_BUSY_LO	75U	/* GPU-bound exit hysteresis (%) */
-#define PGPU_BOUND_STREAK	2U	/* consecutive polls to assert GPU-bound */
+#define PGPU_BOUND_STREAK	4U	/* 4 x 20ms = 80ms sustained GPU-bound */
+#define PGPU_FEAS_BUSY_MIN	45U	/* start proportional FEAS scaling (%) */
 #define PGPU_HIGH_HZ_THRESH	75U	/* >= 75 Hz display triggers tighter ramp */
 #define PGPU_HIGH_HZ_UP_DELTA	6U	/* -6% upthreshold at 90 Hz (11.1 ms) */
 #define PGPU_DDR_MIN_GPU_HZ	300000000UL	/* guard: real GPU devfreq only */
@@ -68,6 +69,8 @@ struct pgpu_slot {
 static struct pgpu_slot pgpu_slots[PGPU_MAX_DEVS];
 static atomic_t pgpu_active_devs = ATOMIC_INIT(0);
 static atomic_t pgpu_gpu_bound = ATOMIC_INIT(0);
+static atomic_t pgpu_load_pct = ATOMIC_INIT(0);
+static atomic_t pgpu_feas_pressure = ATOMIC_INIT(0); /* 0..256 full FEAS */
 static DEFINE_PER_CPU(unsigned long, pgpu_stat_polls);
 static DEFINE_PER_CPU(unsigned long, pgpu_stat_boosts);
 static DEFINE_PER_CPU(unsigned long, pgpu_stat_leads);
@@ -249,6 +252,8 @@ static void pgpu_release_slot(struct devfreq *df)
 			pgpu_slots[i].held_freq = 0;
 			pgpu_slots[i].gpu_bound_streak = 0;
 			atomic_set(&pgpu_gpu_bound, 0);
+			atomic_set(&pgpu_load_pct, 0);
+			atomic_set(&pgpu_feas_pressure, 0);
 			return;
 		}
 	}
@@ -348,6 +353,8 @@ static int devfreq_pulsegpu_func(struct devfreq *df, unsigned long *freq)
 		if (slot)
 			slot->gpu_bound_streak = 0;
 		atomic_set(&pgpu_gpu_bound, 0);
+		atomic_set(&pgpu_load_pct, 0);
+		atomic_set(&pgpu_feas_pressure, 0);
 		if (df->scaling_max_freq >= PGPU_DDR_MIN_GPU_HZ && !display_scanning)
 			pgpu_ddr_request_tier(PGPU_DDR_AUTO);
 		*freq = stat->current_frequency ? stat->current_frequency :
@@ -408,24 +415,42 @@ static int devfreq_pulsegpu_func(struct devfreq *df, unsigned long *freq)
 		}
 	}
 	if (slot) {
+		unsigned int freq_pct = 0;
+		unsigned int feas = 0;
+
 		slot->prev_busy_pct = busy_pct;
+		atomic_set(&pgpu_load_pct, smooth_busy);
 
 		/*
-		 * FEAS-Lite GPU-Sync: assert GPU-bound state only when the GPU
-		 * is genuinely pegged (>= 90% max OPP and >= 85% smoothed busy
-		 * for >= 2 consecutive polls), with clean < 75% exit hysteresis.
+		 * Full FEAS GPU-Sync (20 ms source-built Mali-G57 polling):
+		 * compute continuous GPU power/saturation pressure (0..256)
+		 * from (smooth_busy * freq_pct) so PulseGov shares thermal
+		 * headroom smoothly across unlocked 1950 MHz A75 & 850 MHz GPU.
 		 */
-		if (df->scaling_max_freq > 0 &&
-		    stat->current_frequency >= (df->scaling_max_freq * 9UL) / 10UL &&
-		    smooth_busy >= PGPU_BOUND_BUSY_HI) {
+		if (df->scaling_max_freq > 0) {
+			freq_pct = (unsigned int)min_t(unsigned long,
+				(stat->current_frequency * 100UL) / df->scaling_max_freq,
+				100UL);
+			if (smooth_busy >= PGPU_FEAS_BUSY_MIN && freq_pct >= 65U) {
+				unsigned int prod = (smooth_busy * freq_pct) / 100U;
+
+				if (prod > 35U)
+					feas = min(((prod - 35U) * 256U) / 55U, 256U);
+			}
+		}
+		atomic_set(&pgpu_feas_pressure, feas);
+
+		/*
+		 * Sustained GPU-bound state (>= 90% max OPP and >= 85% smoothed
+		 * busy for >= 80 ms), with clean < 75% exit hysteresis for BusPulse.
+		 */
+		if (freq_pct >= 90U && smooth_busy >= PGPU_BOUND_BUSY_HI) {
 			if (slot->gpu_bound_streak < PGPU_BOUND_STREAK)
 				slot->gpu_bound_streak++;
 			if (slot->gpu_bound_streak >= PGPU_BOUND_STREAK)
 				atomic_set(&pgpu_gpu_bound, 1);
 		} else if (smooth_busy < PGPU_BOUND_BUSY_LO ||
-			   (df->scaling_max_freq > 0 &&
-			    stat->current_frequency < (df->scaling_max_freq * 8UL) / 10UL &&
-			    smooth_busy < PGPU_BOUND_BUSY_HI)) {
+			   (freq_pct < 80U && smooth_busy < PGPU_BOUND_BUSY_HI)) {
 			slot->gpu_bound_streak = 0;
 			atomic_set(&pgpu_gpu_bound, 0);
 		}
@@ -558,6 +583,14 @@ bool pulsecore_pulsegpu_is_gpu_bound(void)
 }
 EXPORT_SYMBOL_GPL(pulsecore_pulsegpu_is_gpu_bound);
 
+unsigned int pulsecore_pulsegpu_feas_pressure(void)
+{
+	if (atomic_read(&pgpu_active_devs) <= 0)
+		return 0;
+	return (unsigned int)atomic_read(&pgpu_feas_pressure);
+}
+EXPORT_SYMBOL_GPL(pulsecore_pulsegpu_feas_pressure);
+
 int pulsecore_pulsegpu_telemetry(char *buf, size_t size)
 {
 	unsigned long polls = 0, boosts = 0, leads = 0;
@@ -570,9 +603,11 @@ int pulsecore_pulsegpu_telemetry(char *buf, size_t size)
 	}
 
 	return scnprintf(buf, size,
-			 "pgpu_devs=%d\npgpu_gpu_bound=%d\npgpu_polls=%lu\npgpu_boosts=%lu\npgpu_leads=%lu\npgpu_disp_hz=%u\npgpu_ddr_tier=%d\npgpu_ddr_votes_hi=%lu\npgpu_ddr_votes_top=%lu\n",
+			 "pgpu_devs=%d\npgpu_gpu_bound=%d\npgpu_load_pct=%d\npgpu_feas_pressure=%u\npgpu_polls=%lu\npgpu_boosts=%lu\npgpu_leads=%lu\npgpu_disp_hz=%u\npgpu_ddr_tier=%d\npgpu_ddr_votes_hi=%lu\npgpu_ddr_votes_top=%lu\n",
 			 atomic_read(&pgpu_active_devs),
 			 pulsecore_pulsegpu_is_gpu_bound() ? 1 : 0,
+			 atomic_read(&pgpu_load_pct),
+			 pulsecore_pulsegpu_feas_pressure(),
 			 polls, boosts, leads,
 			 pulsecore_framepulse_display_hz(),
 			 atomic_read(&pgpu_ddr_cur_tier),

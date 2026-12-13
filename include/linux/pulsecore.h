@@ -145,6 +145,7 @@ typedef int (*pulsecore_ddr_scene_fn)(char *scenario);
 #ifdef CONFIG_DEVFREQ_GOV_PULSEGPU
 int pulsecore_pulsegpu_telemetry(char *buf, size_t size);
 bool pulsecore_pulsegpu_is_gpu_bound(void);
+unsigned int pulsecore_pulsegpu_feas_pressure(void);
 void pulsecore_pulsegpu_register_ddr_ops(pulsecore_ddr_scene_fn req_fn,
 					 pulsecore_ddr_scene_fn exit_fn);
 void pulsecore_pulsegpu_unregister_ddr_ops(void);
@@ -154,6 +155,7 @@ static inline int pulsecore_pulsegpu_telemetry(char *buf, size_t size)
 	return 0;
 }
 static inline bool pulsecore_pulsegpu_is_gpu_bound(void) { return false; }
+static inline unsigned int pulsecore_pulsegpu_feas_pressure(void) { return 0; }
 static inline void
 pulsecore_pulsegpu_register_ddr_ops(pulsecore_ddr_scene_fn req_fn,
 				    pulsecore_ddr_scene_fn exit_fn) { }

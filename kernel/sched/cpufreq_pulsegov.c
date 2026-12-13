@@ -373,9 +373,10 @@ static unsigned int pgov_get_next_freq(struct pgov_policy *pg_policy,
 	unsigned int freq = arch_scale_freq_invariant() ?
 				policy->cpuinfo.max_freq : policy->cur;
 	unsigned int budget = pgov_budget_scale();
+	unsigned int feas = pulsecore_pulsegpu_feas_pressure();
 	int margin;
 	unsigned long knee_util;
-	bool force_update, gpu_bound;
+	bool force_update;
 
 	margin = pg_policy->is_big_cluster ?
 		 READ_ONCE(tun->big_margin) : READ_ONCE(tun->little_margin);
@@ -385,23 +386,36 @@ static unsigned int pgov_get_next_freq(struct pgov_policy *pg_policy,
 		margin = 10 + (((margin - 10) * (int)budget) >> 10);
 
 	/*
-	 * FEAS-Lite GPU-Sync: when Mali-G57 is pegged (>= 85% busy @ >= 90%
-	 * max OPP) AND the SoC is warming (budget < 920), trim excess big-core
-	 * margin so thermal budget goes to GPU clocks rather than CPU stalls.
+	 * Full FEAS GPU-Sync (20 ms source-built Mali-G57 feedback):
+	 * Proportionally share SoC thermal/power budget between unlocked
+	 * 1820/1950 MHz CPU clusters and 850 MHz Mali-G57 when warming so
+	 * GPU clocks stay locked without burning power on CPU stalls.
 	 */
-	gpu_bound = pg_policy->is_big_cluster &&
-		    budget < 920U &&
-		    pulsecore_pulsegpu_is_gpu_bound();
-	if (gpu_bound && margin > 10)
-		margin = max(margin - 8, 10);
+	if (feas > 0 && budget < 960U) {
+		if (pg_policy->is_big_cluster && margin > 8) {
+			int shed = (int)((feas * 10U) >> 8);
+
+			margin = max(margin - shed, 8);
+		} else if (!pg_policy->is_big_cluster && feas >= 192U &&
+			   budget < 896U && margin > 8) {
+			margin = max(margin - 4, 8);
+		}
+	}
 	margin = clamp(margin, -50, 80);
 
-	/* ClusterMorph big-core knee snap: eliminate slow mid-OPP dwell on A75. */
+	/*
+	 * ClusterMorph big-core knee snap tuned for unlocked 1950 MHz A75:
+	 * full instant burst when cool (budget >= 800), smoothly raising the
+	 * knee under FEAS GPU load or warming thermals to cruise at the
+	 * efficient 1536-1690 MHz sweet spot instead of unneeded 1950 MHz spikes.
+	 */
 	if (pg_policy->is_big_cluster && budget >= 512U) {
 		unsigned int knee = clamp(READ_ONCE(tun->big_knee_pct), 40U, 95U);
 
-		if (gpu_bound)
-			knee = min(knee + 6U, 85U);
+		if (feas > 0 && budget < 960U)
+			knee = min(knee + ((feas * 8U) >> 8), 88U);
+		else if (budget < 768U)
+			knee = min(knee + 5U, 88U);
 
 		knee_util = (max * knee) / 100UL;
 		if (util >= knee_util && max > knee_util) {

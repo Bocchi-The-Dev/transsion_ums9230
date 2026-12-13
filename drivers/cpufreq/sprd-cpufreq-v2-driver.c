@@ -14,7 +14,7 @@
 
 #define ON_BOOST		0
 #define OUT_BOOST		1
-#define SPRD_CPUFREQ_BOOST_DURATION	(60ul * HZ)
+#define SPRD_CPUFREQ_BOOST_DURATION	(35ul * HZ) /* PulseCore: 35s boot boost (no prolonged 1950MHz heat soak) */
 #define SPRD_DVFS_DEBUG_MAGIC		(0x5A)
 
 struct cluster_prop {
@@ -548,7 +548,7 @@ static int sprd_cpufreq_resume(struct cpufreq_policy *policy)
 		return 0;
 	}
 
-	return cpufreq_generic_suspend(policy);
+	return 0;
 }
 
 static int sprd_cpufreq_online(struct cpufreq_policy *policy)
