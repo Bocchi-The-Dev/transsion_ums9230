@@ -558,11 +558,3 @@
 &sprd_wlan {
 	sprd,enable-chr;
 };
-
-&cpufreq_clus0 {
-	sprd,multi-version;
-};
-
-&cpufreq_clus1 {
-	sprd,multi-version;
-};

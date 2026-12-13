@@ -9,9 +9,9 @@
 #include <linux/pm_qos.h>
 #include <linux/thermal.h>
 
-static char *dvfs_version = "T616";
+static char *dvfs_version = "none";
 module_param(dvfs_version, charp, 0444);
-MODULE_PARM_DESC(dvfs_version, "Unisoc SIP DVFS chip version string (default T616; use none to skip or auto for /hwfeature/auto/efuse)");
+MODULE_PARM_DESC(dvfs_version, "Optional Unisoc SIP DVFS chip version string (default none; T616 causes early boot hang on T606 EL3)");
 
 static int dvfs_version_ret_c0 = -999;
 static int dvfs_version_ret_c1 = -999;
