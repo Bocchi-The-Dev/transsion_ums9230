@@ -1268,6 +1268,20 @@ static void aw32257_wdt_work(struct work_struct *work)
 			      msecs_to_jiffies(AW32257_TIMER_TIMEOUT * 1000));
 }
 
+static int aw32257_charger_start_charge(struct aw32257_device *info)
+{
+	int ret;
+
+	dev_dbg(info->dev, "bq start charge\n");
+	ret = aw32257_apply_charge_regs(info);
+
+	/* Feed 32s hardware watchdog and recover from brief VBUS dips */
+	mod_delayed_work(system_wq, &info->wdt_work,
+			 msecs_to_jiffies(AW32257_TIMER_TIMEOUT * 1000));
+
+	return ret;
+}
+
 static int aw32257_set_bypass_charging(void *data, bool enable)
 {
 	struct aw32257_device *info = data;
@@ -1290,20 +1304,6 @@ static int aw32257_set_bypass_charging(void *data, bool enable)
 	if (info->charger)
 		power_supply_changed(info->charger);
 	return 0;
-}
-
-static int aw32257_charger_start_charge(struct aw32257_device *info)
-{
-	int ret;
-
-	dev_dbg(info->dev, "bq start charge\n");
-	ret = aw32257_apply_charge_regs(info);
-
-	/* Feed 32s hardware watchdog and recover from brief VBUS dips */
-	mod_delayed_work(system_wq, &info->wdt_work,
-			 msecs_to_jiffies(AW32257_TIMER_TIMEOUT * 1000));
-
-	return ret;
 }
 
 static void aw32257_charger_stop_charge(struct aw32257_device *info)
