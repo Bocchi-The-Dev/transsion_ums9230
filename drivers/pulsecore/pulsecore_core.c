@@ -9,6 +9,7 @@
 
 #include <linux/module.h>
 #include <linux/kobject.h>
+#include <linux/mutex.h>
 #include <linux/of.h>
 #include <linux/slab.h>
 #include <linux/string.h>
@@ -26,6 +27,12 @@ struct kobject *pc_root_kobj;
 static atomic_t pc_state_enabled = ATOMIC_INIT(0);
 static atomic_t pc_state_profile = ATOMIC_INIT(PC_PROFILE_BALANCED);
 static atomic_t pc_state_prof_gen = ATOMIC_INIT(1);
+
+/* Hardware Bypass Charging (Charge Separation) state */
+static DEFINE_MUTEX(pc_bypass_lock);
+static atomic_t pc_bypass_charging = ATOMIC_INIT(0);
+static pulsecore_bypass_cb_t pc_bypass_cb;
+static void *pc_bypass_data;
 
 const struct pc_profile_data pc_profiles[PC_PROFILE_MAX] = {
 	[PC_PROFILE_BALANCED] = {
@@ -386,6 +393,41 @@ unsigned int pulsecore_profile_gen(void)
 }
 EXPORT_SYMBOL_GPL(pulsecore_profile_gen);
 
+int pulsecore_register_bypass_charging_cb(pulsecore_bypass_cb_t cb, void *data)
+{
+	bool cur;
+
+	if (!cb)
+		return -EINVAL;
+	mutex_lock(&pc_bypass_lock);
+	pc_bypass_cb = cb;
+	pc_bypass_data = data;
+	cur = atomic_read(&pc_bypass_charging) != 0;
+	mutex_unlock(&pc_bypass_lock);
+
+	if (cur)
+		cb(data, true);
+	return 0;
+}
+EXPORT_SYMBOL_GPL(pulsecore_register_bypass_charging_cb);
+
+void pulsecore_unregister_bypass_charging_cb(void *data)
+{
+	mutex_lock(&pc_bypass_lock);
+	if (pc_bypass_data == data) {
+		pc_bypass_cb = NULL;
+		pc_bypass_data = NULL;
+	}
+	mutex_unlock(&pc_bypass_lock);
+}
+EXPORT_SYMBOL_GPL(pulsecore_unregister_bypass_charging_cb);
+
+bool pulsecore_bypass_charging_enabled(void)
+{
+	return atomic_read(&pc_bypass_charging) != 0;
+}
+EXPORT_SYMBOL_GPL(pulsecore_bypass_charging_enabled);
+
 /*
  * Unified CASS virtual uclamp.min floor for critical-path wakes
  * (BinderPulse sync IPC + LaunchPulse cold launch + CASS Turbo top-app).
@@ -487,14 +529,44 @@ static ssize_t available_profiles_show(struct kobject *k,
 	return len;
 }
 
+static ssize_t bypass_charging_show(struct kobject *kobj,
+				    struct kobj_attribute *a, char *buf)
+{
+	return scnprintf(buf, PAGE_SIZE, "%d\n",
+			 atomic_read(&pc_bypass_charging) ? 1 : 0);
+}
+
+static ssize_t bypass_charging_store(struct kobject *kobj,
+				     struct kobj_attribute *a,
+				     const char *buf, size_t count)
+{
+	bool val;
+	int ret = 0;
+
+	if (kstrtobool(buf, &val))
+		return -EINVAL;
+
+	mutex_lock(&pc_bypass_lock);
+	atomic_set(&pc_bypass_charging, val ? 1 : 0);
+	if (pc_bypass_cb)
+		ret = pc_bypass_cb(pc_bypass_data, val);
+	mutex_unlock(&pc_bypass_lock);
+
+	if (ret)
+		return ret;
+	pr_info("hardware bypass_charging set to %d\n", val ? 1 : 0);
+	return count;
+}
+
 static ssize_t status_show(struct kobject *kobj, struct kobj_attribute *a,
 			   char *buf)
 {
 	return scnprintf(buf, PAGE_SIZE,
-			"enabled=%d profile=%s version=%s subsys=%d%d%d%d%d%d%d\n",
+			"enabled=%d profile=%s version=%s bypass_charging=%d subsys=%d%d%d%d%d%d%d\n",
 			pc_running() ? 1 : 0,
 			pulsecore_profile_name(pulsecore_profile()),
 			PULSECORE_VERSION,
+			atomic_read(&pc_bypass_charging) ? 1 : 0,
 			pc_subsystems[PC_SUBSYS_THERMFLOW].registered ? 1 : 0,
 			pc_subsystems[PC_SUBSYS_MEMPULSE].registered ? 1 : 0,
 			pc_subsystems[PC_SUBSYS_MEMSCHED].registered ? 1 : 0,
@@ -532,6 +604,8 @@ static struct kobj_attribute pc_attr_enabled = __ATTR(enabled, 0644,
 static struct kobj_attribute pc_attr_profile = __ATTR(profile, 0644,
 			profile_show, profile_store);
 static struct kobj_attribute pc_attr_available = __ATTR_RO(available_profiles);
+static struct kobj_attribute pc_attr_bypass_chg = __ATTR(bypass_charging, 0644,
+			bypass_charging_show, bypass_charging_store);
 static struct kobj_attribute pc_attr_status = __ATTR_RO(status);
 static struct kobj_attribute pc_attr_telemetry = __ATTR_RO(telemetry);
 
@@ -540,6 +614,7 @@ static struct attribute *pc_root_attrs[] = {
 	&pc_attr_enabled.attr,
 	&pc_attr_profile.attr,
 	&pc_attr_available.attr,
+	&pc_attr_bypass_chg.attr,
 	&pc_attr_status.attr,
 	&pc_attr_telemetry.attr,
 	NULL,

@@ -219,6 +219,9 @@ EXPORT_SYMBOL_GPL(pulsecore_mempulse_mglru_ttl_ms);
 
 /*
  * Wired into both MGLRU get_swappiness() and classic get_scan_count().
+ * Foreground direct reclaim protection: when a foreground/visible task hits
+ * direct reclaim (not kswapd), lower swappiness by -30 (floor 10) so it drops
+ * clean file cache immediately instead of stalling on synchronous ZRAM swap.
  */
 int pulsecore_mempulse_effective_swappiness(int base)
 {
@@ -227,6 +230,9 @@ int pulsecore_mempulse_effective_swappiness(int base)
 	if (!pc_running() || !atomic_read(&mp_enabled))
 		return base;
 	sw = base + READ_ONCE(swappiness_bias);
+	if (!current_is_kswapd() && current->signal &&
+	    READ_ONCE(current->signal->oom_score_adj) <= 200)
+		sw = max(sw - 30, 10);
 	return clamp(sw, 0, 200);
 }
 EXPORT_SYMBOL_GPL(pulsecore_mempulse_effective_swappiness);

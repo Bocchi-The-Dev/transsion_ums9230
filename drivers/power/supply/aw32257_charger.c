@@ -21,6 +21,7 @@
 #include <linux/acpi.h>
 #include <linux/gpio.h>
 #include <linux/of_gpio.h>
+#include <linux/pulsecore.h>
 #include <uapi/linux/usb/charger.h>
 
 /* timeout for resetting chip timer */
@@ -261,6 +262,7 @@ struct aw32257_device {
 	int target_ilim_uA;
 	int target_vreg_uV;
 	bool charging;
+	bool bypass_charging;
 };
 
 static DEFINE_MUTEX(aw32257_i2c_mutex);
@@ -1207,6 +1209,13 @@ static int aw32257_apply_charge_regs(struct aw32257_device *info)
 	if (info->init_data.termination_current > 0)
 		aw32257_set_termination_current(info,
 						info->init_data.termination_current);
+
+	if (info->bypass_charging) {
+		/* Hardware Bypass Charging: USB powers VSYS (HZ=0), battery charge paused (CE=1) */
+		aw32257_exec_command(info, AW32257_CHARGER_DISABLE);
+		return 0;
+	}
+
 	aw32257_exec_command(info, AW32257_CHARGER_ENABLE);
 
 	ret = regmap_update_bits(info->pmic, info->charger_pd,
@@ -1234,12 +1243,21 @@ static void aw32257_wdt_work(struct work_struct *work)
 
 	aw32257_exec_command(info, AW32257_TIMER_RESET);
 
+	if (info->bypass_charging) {
+		/* Keep USB input active (HZ=0) & battery charging paused (CE=1) */
+		aw32257_exec_command(info, AW32257_HIGH_IMPEDANCE_DISABLE);
+		aw32257_exec_command(info, AW32257_CHARGER_DISABLE);
+		schedule_delayed_work(&info->wdt_work,
+				      msecs_to_jiffies(AW32257_TIMER_TIMEOUT * 1000));
+		return;
+	}
+
 	/* Detect AW32257 register reset after brief VBUS dip (cable wiggle) */
 	cur_ilim = aw32257_get_current_limit(info);
 	chg_en = aw32257_exec_command(info, AW32257_CHARGER_STATUS);
 	fault = aw32257_exec_command(info, AW32257_FAULT_STATUS);
 
-	if (cur_ilim <= 100 || chg_en != 0 || fault != 0) {
+	if (cur_ilim <= 100 || chg_en == 0 || fault != 0) {
 		dev_info(info->dev,
 			 "recovering charger after VBUS glitch (ilim=%dmA chg_en=%d fault=%d)\n",
 			 cur_ilim, chg_en, fault);
@@ -1248,6 +1266,30 @@ static void aw32257_wdt_work(struct work_struct *work)
 
 	schedule_delayed_work(&info->wdt_work,
 			      msecs_to_jiffies(AW32257_TIMER_TIMEOUT * 1000));
+}
+
+static int aw32257_set_bypass_charging(void *data, bool enable)
+{
+	struct aw32257_device *info = data;
+
+	mutex_lock(&info->lock);
+	info->bypass_charging = enable;
+	if (info->limit > 0) {
+		if (enable) {
+			aw32257_exec_command(info, AW32257_TIMER_RESET);
+			aw32257_exec_command(info, AW32257_HIGH_IMPEDANCE_DISABLE);
+			aw32257_exec_command(info, AW32257_CHARGER_DISABLE);
+			mod_delayed_work(system_wq, &info->wdt_work,
+					 msecs_to_jiffies(AW32257_TIMER_TIMEOUT * 1000));
+		} else if (info->charging) {
+			aw32257_charger_start_charge(info);
+		}
+	}
+	mutex_unlock(&info->lock);
+
+	if (info->charger)
+		power_supply_changed(info->charger);
+	return 0;
 }
 
 static int aw32257_charger_start_charge(struct aw32257_device *info)
@@ -2238,6 +2280,7 @@ static int aw32257_probe(struct i2c_client *client,
 	aw32257_set_termination_current(bq, bq->init_data.termination_current);
 
 	aw32257_charger_detect_status(bq);
+	pulsecore_register_bypass_charging_cb(aw32257_set_bypass_charging, bq);
 
 	dev_info(dev, "driver registered suc\n");
 	return 0;
@@ -2255,6 +2298,7 @@ static int aw32257_remove(struct i2c_client *client)
 {
 	struct aw32257_device *bq = i2c_get_clientdata(client);
 
+	pulsecore_unregister_bypass_charging_cb(bq);
 	if (bq->usb_notify.notifier_call)
 		usb_unregister_notifier(bq->usb_phy, &bq->usb_notify);
 

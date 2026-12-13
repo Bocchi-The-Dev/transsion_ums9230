@@ -77,6 +77,12 @@ void pulsecore_get_gov_params(struct pulsecore_gov_params *out);
 void pulsecore_get_gpu_params(struct pulsecore_gpu_params *out);
 unsigned int pulsecore_profile_gen(void);
 
+/* Hardware Bypass Charging (Charge Separation) charger hook */
+typedef int (*pulsecore_bypass_cb_t)(void *data, bool enable);
+int pulsecore_register_bypass_charging_cb(pulsecore_bypass_cb_t cb, void *data);
+void pulsecore_unregister_bypass_charging_cb(void *data);
+bool pulsecore_bypass_charging_enabled(void);
+
 static inline int pulsecore_decidegc_to_mc(int decidegc)
 {
 	return decidegc * 100;
@@ -122,6 +128,13 @@ static inline void pulsecore_get_gpu_params(struct pulsecore_gpu_params *out)
 	out->floor_pct = 30;
 }
 static inline unsigned int pulsecore_profile_gen(void) { return 0; }
+typedef int (*pulsecore_bypass_cb_t)(void *data, bool enable);
+static inline int pulsecore_register_bypass_charging_cb(pulsecore_bypass_cb_t cb, void *data)
+{
+	return 0;
+}
+static inline void pulsecore_unregister_bypass_charging_cb(void *data) { }
+static inline bool pulsecore_bypass_charging_enabled(void) { return false; }
 static inline int pulsecore_decidegc_to_mc(int decidegc)
 {
 	return decidegc * 100;

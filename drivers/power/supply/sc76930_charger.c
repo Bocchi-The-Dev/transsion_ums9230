@@ -18,6 +18,7 @@
 #include <linux/of_gpio.h>
 #include <linux/of_platform.h>
 #include <linux/power_supply.h>
+#include <linux/pulsecore.h>
 #include <linux/regmap.h>
 #include <linux/regulator/driver.h>
 #include <linux/regulator/machine.h>
@@ -82,6 +83,7 @@ struct sc76930_charger_info {
 	u32 charger_pd_mask;
 	int chg_en_gpio;
 	bool charging;
+	bool bypass_charging;
 	bool otg_enabled;
 	u32 limit_ua;
 	u32 ichg_ua;
@@ -245,6 +247,18 @@ static int sc76930_set_charging(struct sc76930_charger_info *info, bool enable)
 {
 	int ret;
 
+	if (enable && info->bypass_charging) {
+		/* Hardware Bypass Charging: USB powers VSYS (EN_HIZ=0), battery paused (CHG_EN=0) */
+		sc76930_update_bits(info, SC76930_REG_00, SC76930_HIZ_MASK, 0);
+		sc76930_update_bits(info, SC76930_REG_00, SC76930_CHG_EN_MASK, 0);
+		if (gpio_is_valid(info->chg_en_gpio))
+			gpio_set_value_cansleep(info->chg_en_gpio, 1);
+		info->charging = false;
+		sc76930_kick_wdt(info);
+		schedule_delayed_work(&info->wdt_work, msecs_to_jiffies(SC76930_WDT_FEED_MS));
+		return 0;
+	}
+
 	if (enable) {
 		/* Clear HiZ, apply SC76930 enable trim registers, assert CHG_EN */
 		sc76930_update_bits(info, SC76930_REG_00, SC76930_HIZ_MASK, 0);
@@ -305,11 +319,28 @@ static void sc76930_wdt_work(struct work_struct *work)
 		container_of(work, struct sc76930_charger_info, wdt_work.work);
 
 	mutex_lock(&info->lock);
-	if (info->charging) {
+	if (info->charging || info->bypass_charging) {
 		sc76930_kick_wdt(info);
 		schedule_delayed_work(&info->wdt_work, msecs_to_jiffies(SC76930_WDT_FEED_MS));
 	}
 	mutex_unlock(&info->lock);
+}
+
+static int sc76930_set_bypass_charging(void *data, bool enable)
+{
+	struct sc76930_charger_info *info = data;
+	bool present;
+
+	mutex_lock(&info->lock);
+	info->bypass_charging = enable;
+	present = info->usb_phy && (info->usb_phy->chg_state == USB_CHARGER_PRESENT);
+	if (present && !info->otg_enabled)
+		sc76930_set_charging(info, true);
+	mutex_unlock(&info->lock);
+
+	if (info->psy_usb)
+		power_supply_changed(info->psy_usb);
+	return 0;
 }
 
 static void sc76930_otg_work(struct work_struct *work)
@@ -676,6 +707,8 @@ static int sc76930_charger_probe(struct i2c_client *client,
 		schedule_work(&info->work);
 	}
 
+	pulsecore_register_bypass_charging_cb(sc76930_set_bypass_charging, info);
+
 	return 0;
 }
 
@@ -683,6 +716,7 @@ static int sc76930_charger_remove(struct i2c_client *client)
 {
 	struct sc76930_charger_info *info = i2c_get_clientdata(client);
 
+	pulsecore_unregister_bypass_charging_cb(info);
 	if (info->usb_phy)
 		usb_unregister_notifier(info->usb_phy, &info->usb_notify);
 	cancel_work_sync(&info->work);
