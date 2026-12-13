@@ -1908,6 +1908,7 @@ sed -i '/^    mali_power_gpu_work_period_trace.o \\$/d' "$MALI_DIR/Kbuild" || tr
 # Default 23100000.gpu to PulseCore's pulsegpu governor at boot & upgrade to Full FEAS 20 ms polling
 if [ -f "$MALI_DIR/backend/gpu/mali_kbase_devfreq.c" ]; then
   sed -i 's/devfreq_add_device(kbdev->dev, dp, "simple_ondemand", data)/devfreq_add_device(kbdev->dev, dp, "pulsegpu", data)/g' "$MALI_DIR/backend/gpu/mali_kbase_devfreq.c"
+  sed -i 's/dp->polling_ms = (unsigned int)gpu_pollingtime;/dp->polling_ms = 20;/g' "$MALI_DIR/backend/gpu/mali_kbase_devfreq.c"
   sed -i 's/dp->polling_ms = 100;/dp->polling_ms = 20;/g' "$MALI_DIR/backend/gpu/mali_kbase_devfreq.c"
 fi
 # Trim per-context Mali RAM hoarding (64MB -> 8MB kctx, 64MB -> 32MB kbdev) for 4GB RAM headroom

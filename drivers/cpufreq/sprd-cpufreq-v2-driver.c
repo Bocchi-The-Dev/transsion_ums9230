@@ -9,9 +9,18 @@
 #include <linux/pm_qos.h>
 #include <linux/thermal.h>
 
-static char *dvfs_version = "none";
+static char *dvfs_version = "T616";
 module_param(dvfs_version, charp, 0444);
-MODULE_PARM_DESC(dvfs_version, "Optional Unisoc SIP DVFS chip version string (default none; set auto for /hwfeature/auto/efuse or T606/T616)");
+MODULE_PARM_DESC(dvfs_version, "Unisoc SIP DVFS chip version string (default T616; use none to skip or auto for /hwfeature/auto/efuse)");
+
+static int dvfs_version_ret_c0 = -999;
+static int dvfs_version_ret_c1 = -999;
+static unsigned int opp_max_uv_c0;
+static unsigned int opp_max_uv_c1;
+module_param(dvfs_version_ret_c0, int, 0444);
+module_param(dvfs_version_ret_c1, int, 0444);
+module_param(opp_max_uv_c0, uint, 0444);
+module_param(opp_max_uv_c1, uint, 0444);
 
 #define low_check(temp)		((int)(temp) < (int)DVFS_TEMP_LOW_LIMIT)
 #define upper_check(temp)	((int)(temp) >= (int)DVFS_TEMP_UPPER_LIMIT)
@@ -293,6 +302,10 @@ static int sprd_policy_table_update(struct cpufreq_policy *policy, struct temp_n
 
 		pr_info("cluster %u opp[%d]: %lluHz / %lluuV\n",
 			cluster->id, i, freq, vol);
+		if (cluster->id == 0 && vol > opp_max_uv_c0)
+			opp_max_uv_c0 = (unsigned int)vol;
+		else if (cluster->id == 1 && vol > opp_max_uv_c1)
+			opp_max_uv_c1 = (unsigned int)vol;
 
 		if (policy->freq_table)
 			dev_pm_opp_remove(cpu, freq);
@@ -877,6 +890,10 @@ static int sprd_cluster_props_init(struct cluster_info *cluster)
 			strscpy(ver_buf, ver_str, sizeof(ver_buf));
 			memcpy(&cluster->version, ver_buf, sizeof(cluster->version));
 			ret = cluster->version_set(cluster->id, &cluster->version);
+			if (cluster->id == 0)
+				dvfs_version_ret_c0 = ret;
+			else if (cluster->id == 1)
+				dvfs_version_ret_c1 = ret;
 			pr_info("cluster %u version_set('%s', 0x%llx) -> %d\n",
 				cluster->id, ver_buf, cluster->version, ret);
 		}
