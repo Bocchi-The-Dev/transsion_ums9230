@@ -375,9 +375,6 @@ static const u32 bbr_bw_probe_rand_us = 1 * USEC_PER_SEC;  /* 1 secs */
 /* Use fast path if app-limited, no loss/ECN, and target cwnd was reached? */
 static const bool bbr_fast_path = true;
 
-/* Use fast ack mode? */
-static const bool bbr_fast_ack_mode = true;
-
 static u32 bbr_max_bw(const struct sock *sk);
 static u32 bbr_bw(const struct sock *sk);
 static void bbr_exit_probe_rtt(struct sock *sk);
@@ -1098,7 +1095,6 @@ static void bbr_check_ecn_too_high_in_startup(struct sock *sk, u32 ce_ratio)
 static int bbr_update_ecn_alpha(struct sock *sk)
 {
 	struct tcp_sock *tp = tcp_sk(sk);
-	struct net *net = sock_net(sk);
 	struct bbr *bbr = inet_csk_ca(sk);
 	s32 delivered, delivered_ce;
 	u64 alpha, ce_ratio;
@@ -2160,11 +2156,6 @@ __bpf_kfunc static void bbr_init(struct sock *sk)
 	bbr->ecn_alpha = bbr_param(sk, ecn_alpha_init);
 	bbr->alpha_last_delivered = 0;
 	bbr->alpha_last_delivered_ce = 0;
-
-	tp->fast_ack_mode = bbr_fast_ack_mode ? 1 : 0;
-
-	if (bbr_can_use_ecn(sk))
-		tp->ecn_flags |= TCP_ECN_ECT_PERMANENT;
 }
 
 /* BBR marks the current round trip as a loss round. */
