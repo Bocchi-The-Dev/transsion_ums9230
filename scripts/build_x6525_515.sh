@@ -15,6 +15,8 @@ DIST_DIR="${DIST_DIR:-$ROOT_DIR/dist}"
 CLANG_DIR="${CLANG_DIR:-$ROOT_DIR/clang}"
 MKDTBOIMG="${MKDTBOIMG:-$ROOT_DIR/tools/mkdtboimg.py}"
 LTO_MODE="${LTO_MODE:-thin}"
+PGO_MODE="${PGO_MODE:-auto}"
+PGO_PROFDATA="${PGO_PROFDATA:-$KERNEL_DIR/pgo/vmlinux.profdata}"
 USE_CCACHE="${USE_CCACHE:-0}"
 DTBO_ONLY="${DTBO_ONLY:-0}"
 JOBS="${JOBS:-$(nproc)}"
@@ -86,7 +88,20 @@ if [ -d "$KERNEL_DIR/ReSukiSU/kernel" ]; then
   fi
 fi
 
-echo "=== [1/6] Configuring kernel (gki_defconfig + sprd_gki_x6525.fragment, LTO=$LTO_MODE, CCACHE=$USE_CCACHE) ==="
+if [ "$PGO_MODE" = "auto" ]; then
+  if [ -f "$PGO_PROFDATA" ]; then
+    PGO_MODE="use"
+  else
+    PGO_MODE="off"
+  fi
+fi
+
+# For PGO instrumentation pass, use LTO=none for clean section bounds & fast profiling build
+if [ "$PGO_MODE" = "generate" ]; then
+  LTO_MODE="none"
+fi
+
+echo "=== [1/6] Configuring kernel (gki_defconfig + sprd_gki_x6525.fragment, LTO=$LTO_MODE, PGO=$PGO_MODE, CCACHE=$USE_CCACHE) ==="
 cd "$KERNEL_DIR"
 scripts/kconfig/merge_config.sh -O "$OUT_DIR" -m -r \
   arch/arm64/configs/gki_defconfig \
@@ -105,6 +120,25 @@ case "$LTO_MODE" in
   full)
     scripts/config --file "$OUT_DIR/.config" \
       -e LTO_CLANG_FULL -d LTO_CLANG_THIN -d LTO_NONE
+    ;;
+esac
+
+case "$PGO_MODE" in
+  generate)
+    echo "=== [PGO] Enabling CONFIG_PGO_CLANG instrumentation pass (/sys/kernel/debug/pgo/vmlinux.profraw) ==="
+    scripts/config --file "$OUT_DIR/.config" -e PGO_CLANG -e DEBUG_FS -e DEBUG_FS_ALLOW_ALL
+    ;;
+  use)
+    if [ ! -f "$PGO_PROFDATA" ]; then
+      echo "ERROR: PGO_MODE=use requested but $PGO_PROFDATA not found!" >&2
+      exit 1
+    fi
+    echo "=== [PGO] Using merged profile: $PGO_PROFDATA ($(du -h "$PGO_PROFDATA" | awk '{print $1}')) ==="
+    scripts/config --file "$OUT_DIR/.config" -d PGO_CLANG
+    MAKE_FLAGS+=("PGO_PROFILE_FILE=$PGO_PROFDATA")
+    ;;
+  off)
+    scripts/config --file "$OUT_DIR/.config" -d PGO_CLANG
     ;;
 esac
 

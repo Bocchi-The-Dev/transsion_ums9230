@@ -713,6 +713,18 @@ CFLAGS_GCOV	+= -fno-tree-loop-im
 endif
 export CFLAGS_GCOV
 
+CFLAGS_PGO_CLANG := -fprofile-generate -mllvm -vp-static-alloc=true -mllvm -runtime-counter-relocation=false
+export CFLAGS_PGO_CLANG
+
+ifdef PGO_PROFILE_FILE
+ifeq ($(KBUILD_EXTMOD),)
+KBUILD_CFLAGS	+= -fprofile-use=$(PGO_PROFILE_FILE) \
+		   -Wno-profile-instr-unprofiled \
+		   -Wno-profile-instr-out-of-date \
+		   $(call cc-option,-mllvm -hot-cold-split=true)
+endif
+endif
+
 # The arch Makefiles can override CC_FLAGS_FTRACE. We may also append it later.
 ifdef CONFIG_FUNCTION_TRACER
   CC_FLAGS_FTRACE := -pg
