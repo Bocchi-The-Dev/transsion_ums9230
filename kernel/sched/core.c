@@ -1230,6 +1230,10 @@ int tg_nop(struct task_group *tg, void *data)
 }
 #endif
 
+#ifdef CONFIG_SCHED_BORE
+extern uint sched_bore;
+#endif
+
 static void set_load_weight(struct task_struct *p, bool update_load)
 {
 	int prio = p->static_prio - MAX_RT_PRIO;
@@ -1249,6 +1253,10 @@ static void set_load_weight(struct task_struct *p, bool update_load)
 	 * weight
 	 */
 	if (update_load && p->sched_class == &fair_sched_class) {
+#ifdef CONFIG_SCHED_BORE
+		if (sched_bore)
+			prio = min(39, prio + (int)p->se.burst_score);
+#endif
 		reweight_task(p, prio);
 	} else {
 		load->weight = scale_load(sched_prio_to_weight[prio]);
@@ -4331,8 +4339,6 @@ int wake_up_state(struct task_struct *p, unsigned int state)
 EXPORT_SYMBOL(wake_up_state);
 
 #ifdef CONFIG_SCHED_BORE
-extern uint sched_bore;
-
 static void __init sched_init_bore(void)
 {
 	init_task.se.burst_time = 0;
@@ -4345,18 +4351,31 @@ static void __init sched_init_bore(void)
 static inline void sched_fork_bore(struct task_struct *p)
 {
 	p->se.burst_time = 0;
+	p->se.prev_burst_penalty = 0;
 	p->se.curr_burst_penalty = 0;
+	p->se.burst_penalty = 0;
 	p->se.burst_score = 0;
 }
 
 static void sched_post_fork_bore(struct task_struct *p)
 {
+	struct task_struct *parent;
+
 	if (!sched_bore)
 		return;
-	if (p->sched_class == &fair_sched_class && p->real_parent) {
-		p->se.prev_burst_penalty = p->real_parent->se.burst_penalty;
+	if (p->sched_class != &fair_sched_class)
+		return;
+	/*
+	 * tasklist_lock is already dropped here, so real_parent can be
+	 * reassigned and freed under us without the RCU read lock.
+	 */
+	rcu_read_lock();
+	parent = rcu_dereference(p->real_parent);
+	if (parent) {
+		p->se.prev_burst_penalty = READ_ONCE(parent->se.burst_penalty);
 		p->se.burst_penalty = p->se.prev_burst_penalty;
 	}
+	rcu_read_unlock();
 }
 #endif /* CONFIG_SCHED_BORE */
 

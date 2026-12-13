@@ -175,11 +175,6 @@ static void check_for_task_rotation(struct rq *src_rq)
 		    task_fits_capacity(curr_task, capacity_of(i), i))
 			continue;
 
-#ifdef CONFIG_PULSECORE
-		if (pulsecore_cass_prefer_little(curr_task))
-			continue;
-#endif
-
 		uni_tsk = (struct uni_task_struct *) curr_task->android_vendor_data1;
 		wait = wc - uni_tsk->last_enqueue_ts;
 		if (wait > max_wait) {
@@ -199,13 +194,6 @@ static void check_for_task_rotation(struct rq *src_rq)
 
 		if (!is_fair_task(rq->curr))
 			continue;
-
-#ifdef CONFIG_PULSECORE
-		if (pulsecore_is_render_thread(rq->curr) ||
-		    pulsecore_binderpulse_is_vip(rq->curr) ||
-		    pulsecore_is_audio_thread(rq->curr))
-			continue;
-#endif
 
 		if (rq->nr_running > 1)
 			continue;

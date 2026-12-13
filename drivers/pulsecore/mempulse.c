@@ -18,6 +18,7 @@
 #include <linux/string.h>
 #include <linux/percpu.h>
 #include <linux/cred.h>
+#include <linux/rcupdate.h>
 #include <linux/sched/signal.h>
 #include "pulsecore_internal.h"
 
@@ -113,15 +114,28 @@ bool mp_task_in_fg_chain(const char *comm)
 	return found;
 }
 
-static inline const char *mp_task_group_comm(struct task_struct *task)
+static inline bool mp_copy_task_group_comm(struct task_struct *task,
+					   char buf[MP_FG_COMM_LEN])
 {
-	return (task && task->group_leader) ?
-		task->group_leader->comm : (task ? task->comm : NULL);
+	struct task_struct *leader;
+
+	if (!task)
+		return false;
+
+	rcu_read_lock();
+	leader = READ_ONCE(task->group_leader);
+	strlcpy(buf, leader ? leader->comm : task->comm, MP_FG_COMM_LEN);
+	rcu_read_unlock();
+	return buf[0] != '\0';
 }
 
 bool mp_task_group_in_fg_chain(struct task_struct *task)
 {
-	return mp_task_in_fg_chain(mp_task_group_comm(task));
+	char comm[MP_FG_COMM_LEN];
+
+	if (!mp_copy_task_group_comm(task, comm))
+		return false;
+	return mp_task_in_fg_chain(comm);
 }
 
 /*
@@ -131,8 +145,9 @@ bool mp_task_group_in_fg_chain(struct task_struct *task)
  */
 void pulsecore_mempulse_note_fg_task(struct task_struct *task)
 {
-	const char *comm;
+	char comm[MP_FG_COMM_LEN];
 	unsigned int pos;
+	uid_t uid;
 	u32 h;
 	int i;
 
@@ -140,11 +155,14 @@ void pulsecore_mempulse_note_fg_task(struct task_struct *task)
 		return;
 	if (!READ_ONCE(fg_chain_depth))
 		return;
-	if (__kuid_val(task_uid(task)) < MP_ANDROID_APP_UID_MIN)
+
+	rcu_read_lock();
+	uid = __kuid_val(task_uid(task));
+	rcu_read_unlock();
+	if (uid < MP_ANDROID_APP_UID_MIN)
 		return;
 
-	comm = mp_task_group_comm(task);
-	if (!comm || !comm[0])
+	if (!mp_copy_task_group_comm(task, comm))
 		return;
 
 	/* Race-free fast-path hash filter (no unlocked string read of fg_chain). */

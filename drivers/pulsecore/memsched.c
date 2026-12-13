@@ -121,7 +121,7 @@ static int ms_detect_tier(void)
 {
 	u64 mb = ((u64)pc_totalram_pages() << (PAGE_SHIFT - 10)) >> 10;
 
-	if (mb <= 2304)
+	if (mb <= 3200)
 		return PC_TIER_2GB;
 	if (mb <= 4608)
 		return PC_TIER_4GB;
