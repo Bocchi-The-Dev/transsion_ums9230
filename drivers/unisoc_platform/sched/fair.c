@@ -439,7 +439,8 @@ static inline int select_cpu_when_overutiled(struct task_struct *p, int prev_cpu
 				min_exit_lat = idle_exit_latency;
 			} else if (best_idle_cpu >= 0 &&
 				   cpu_cap == max_cap_idle &&
-				   idle_exit_latency < min_exit_lat) {
+				   (cpu == prev_cpu || (best_idle_cpu != prev_cpu &&
+				   idle_exit_latency < min_exit_lat))) {
 				best_idle_cpu = cpu;
 				max_cap_idle = cpu_cap;
 				min_exit_lat = idle_exit_latency;
@@ -447,13 +448,18 @@ static inline int select_cpu_when_overutiled(struct task_struct *p, int prev_cpu
 
 			continue;
 		}
+
+		if (rq->nr_running >= 8)
+			continue;
+
 		spare_cap = pdc[cpu].cap - pdc[cpu].wake_util;
 		if (spare_cap > max_spare) {
 			max_spare = spare_cap;
 			best_active_cpu = cpu;
 			least_running = rq->nr_running;
 		} else if (spare_cap == max_spare &&
-				rq->nr_running < least_running) {
+			   (rq->nr_running < least_running ||
+			   (rq->nr_running == least_running && cpu == prev_cpu))) {
 			max_spare = spare_cap;
 			best_active_cpu = cpu;
 			least_running = rq->nr_running;
