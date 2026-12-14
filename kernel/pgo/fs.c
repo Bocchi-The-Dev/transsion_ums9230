@@ -41,9 +41,6 @@ static u32 prf_get_value_data_size(struct llvm_prf_data *p, u32 *num_kinds)
 	struct llvm_prf_value_node **counters;
 	u32 kinds = 0;
 
-	if (!p->values)
-		return 0;
-
 	counters = (struct llvm_prf_value_node **)p->values;
 	for (kind = LLVM_INSTR_PROF_IPVK_FIRST;
 	     kind <= LLVM_INSTR_PROF_IPVK_LAST; kind++) {
@@ -53,18 +50,24 @@ static u32 prf_get_value_data_size(struct llvm_prf_data *p, u32 *num_kinds)
 		if (!nsites)
 			continue;
 
-		for (site = 0; site < nsites; site++) {
-			struct llvm_prf_value_node *n = counters[site];
+		if (counters) {
+			for (site = 0; site < nsites; site++) {
+				struct llvm_prf_value_node *n = counters[site];
 
-			while (n) {
-				ndata++;
-				n = n->next;
+				while (n) {
+					ndata++;
+					n = n->next;
+				}
 			}
+			counters += nsites;
 		}
-		counters += nsites;
-		if (!ndata)
-			continue;
 
+		/*
+		 * LLVM 14 RawInstrProfReader::readValueProfilingData() reads a
+		 * ValueProfData + ValueProfRecord for every kind with
+		 * num_value_sites[kind] != 0, even when zero values were
+		 * recorded at runtime (matching compiler-rt writeOneValueProfData).
+		 */
 		kinds++;
 		total += prf_get_value_record_size(nsites, ndata);
 	}
@@ -145,25 +148,11 @@ static void prf_serialize_values(void **buffer, unsigned long buf_end)
 		for (kind = LLVM_INSTR_PROF_IPVK_FIRST;
 		     kind <= LLVM_INSTR_PROF_IPVK_LAST; kind++) {
 			u32 nsites = p->num_value_sites[kind];
-			u32 ndata = 0;
 			struct llvm_prf_value_record *rec;
 			struct llvm_prf_value_data *vd;
 
 			if (!nsites)
 				continue;
-
-			for (site = 0; site < nsites; site++) {
-				struct llvm_prf_value_node *n = counters[site];
-
-				while (n) {
-					ndata++;
-					n = n->next;
-				}
-			}
-			if (!ndata) {
-				counters += nsites;
-				continue;
-			}
 
 			rec = *buffer;
 			rec->kind = kind;
@@ -171,21 +160,23 @@ static void prf_serialize_values(void **buffer, unsigned long buf_end)
 			vd = (struct llvm_prf_value_data *)((u8 *)rec +
 				prf_get_value_record_header_size(nsites));
 
-			for (site = 0; site < nsites; site++) {
-				struct llvm_prf_value_node *n = counters[site];
-				u8 cnt = 0;
+			if (counters) {
+				for (site = 0; site < nsites; site++) {
+					struct llvm_prf_value_node *n = counters[site];
+					u8 cnt = 0;
 
-				while (n) {
-					vd->value = n->value;
-					vd->count = n->count;
-					vd++;
-					cnt++;
-					n = n->next;
+					while (n) {
+						vd->value = n->value;
+						vd->count = n->count;
+						vd++;
+						cnt++;
+						n = n->next;
+					}
+					rec->site_count_array[site] = cnt;
 				}
-				rec->site_count_array[site] = cnt;
+				counters += nsites;
 			}
 
-			counters += nsites;
 			*buffer = (void *)vd;
 		}
 	}
