@@ -17,6 +17,7 @@ MKDTBOIMG="${MKDTBOIMG:-$ROOT_DIR/tools/mkdtboimg.py}"
 LTO_MODE="${LTO_MODE:-thin}"
 PGO_MODE="${PGO_MODE:-auto}"
 PGO_PROFDATA="${PGO_PROFDATA:-$KERNEL_DIR/pgo/vmlinux.profdata}"
+PGO_PROFRAW_XZ="${PGO_PROFRAW_XZ:-$KERNEL_DIR/pgo/vmlinux.profraw.xz}"
 USE_CCACHE="${USE_CCACHE:-0}"
 DTBO_ONLY="${DTBO_ONLY:-0}"
 JOBS="${JOBS:-$(nproc)}"
@@ -89,7 +90,7 @@ if [ -d "$KERNEL_DIR/ReSukiSU/kernel" ]; then
 fi
 
 if [ "$PGO_MODE" = "auto" ]; then
-  if [ -f "$PGO_PROFDATA" ]; then
+  if [ -f "$PGO_PROFDATA" ] || [ -f "$PGO_PROFRAW_XZ" ]; then
     PGO_MODE="use"
   else
     PGO_MODE="off"
@@ -97,8 +98,11 @@ if [ "$PGO_MODE" = "auto" ]; then
 fi
 
 # For PGO instrumentation pass, use LTO=none for clean section bounds & fast profiling build
+# For PGO production release (PGO=use), upgrade default thin -> full LTO for whole-kernel PGO optimization
 if [ "$PGO_MODE" = "generate" ]; then
   LTO_MODE="none"
+elif [ "$PGO_MODE" = "use" ] && [ "$LTO_MODE" = "thin" ]; then
+  LTO_MODE="full"
 fi
 
 echo "=== [1/6] Configuring kernel (gki_defconfig + sprd_gki_x6525.fragment, LTO=$LTO_MODE, PGO=$PGO_MODE, CCACHE=$USE_CCACHE) ==="
@@ -129,8 +133,16 @@ case "$PGO_MODE" in
     scripts/config --file "$OUT_DIR/.config" -e PGO_CLANG -e DEBUG_FS -e DEBUG_FS_ALLOW_ALL
     ;;
   use)
+    if [ ! -f "$PGO_PROFDATA" ] && [ -f "$PGO_PROFRAW_XZ" ]; then
+      echo "=== [PGO] Decompressing & merging $PGO_PROFRAW_XZ with AOSP Clang llvm-profdata ==="
+      xz -dc "$PGO_PROFRAW_XZ" > "$OUT_DIR/vmlinux.profraw"
+      "$CLANG_DIR/bin/llvm-profdata" merge -output="$OUT_DIR/vmlinux.profdata" "$OUT_DIR/vmlinux.profraw"
+      "$CLANG_DIR/bin/llvm-profdata" show --topn=15 "$OUT_DIR/vmlinux.profdata" || true
+      rm -f "$OUT_DIR/vmlinux.profraw"
+      PGO_PROFDATA="$OUT_DIR/vmlinux.profdata"
+    fi
     if [ ! -f "$PGO_PROFDATA" ]; then
-      echo "ERROR: PGO_MODE=use requested but $PGO_PROFDATA not found!" >&2
+      echo "ERROR: PGO_MODE=use requested but neither $PGO_PROFDATA nor $PGO_PROFRAW_XZ found!" >&2
       exit 1
     fi
     echo "=== [PGO] Using merged profile: $PGO_PROFDATA ($(du -h "$PGO_PROFDATA" | awk '{print $1}')) ==="
@@ -1930,11 +1942,16 @@ build_ext_mod() {
 
   echo "--- Building external module: $rel (required=$required) ---"
   rm -f "$mod_path"/*.mod.c "$mod_path"/*.mod.o "$mod_path"/*.mod
+  local extra_kcflags=""
+  if [[ "$rel" == *sipa_drv_3_1_10* ]]; then
+    extra_kcflags="KCFLAGS=-Wno-frame-larger-than"
+  fi
   local cmd=(
     make "${MAKE_FLAGS[@]}"
     -j"$JOBS"
     "M=$mod_path"
     "KBUILD_EXTRA_SYMBOLS=$EXTRA_SYMVERS"
+    ${extra_kcflags:+"$extra_kcflags"}
     modules
   )
   if "${cmd[@]}" >"$log_file" 2>&1; then
@@ -2359,7 +2376,8 @@ assert not os.path.exists(f"{all_dir}/wcn_bsp.ko"), "Duplicate wcn_bsp.ko still 
 # 4. Verify critical boot modules are in vendor_boot and goodix_fp is in vendor_dlkm
 for req in ("sprd-pmic-spi.ko", "sc2730-regulator.ko", "sdhci-sprd.ko", "ufs_sprd.ko", "aw32257_charger.ko", "sc76930_charger.ko", "sysdump.ko", "sprd_usbpinmux.ko", "extcon-usb-gpio.ko", "sprd_power_manager.ko", "sprd-drm.ko", "unisoc_mm_reclaim.ko", "musb_sprd.ko"):
     assert req in vb_set, f"CRITICAL: {req} missing from vendor_boot!"
-assert "goodix_fp.ko" in vd_set, "CRITICAL: goodix_fp.ko missing from vendor_dlkm!"
+for req in ("goodix_fp.ko", "mali_kbase.ko", "vpu.ko", "sprd_camera.ko", "flash_ic_ocp81375.ko", "flash_ic_aw36515.ko", "snd-soc-sipa.ko", "snd-soc-sprd-card.ko", "snd-soc-sprd-vbc-v4.ko", "snd-soc-sprd-codec-sc2730.ko"):
+    assert req in vd_set, f"CRITICAL: {req} missing from vendor_dlkm!"
 
 # 5. Verify topological order on all 5 load files
 def verify_order(path, pool, preloaded):
