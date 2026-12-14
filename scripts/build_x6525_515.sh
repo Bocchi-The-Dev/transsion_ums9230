@@ -97,12 +97,11 @@ if [ "$PGO_MODE" = "auto" ]; then
   fi
 fi
 
-# For PGO instrumentation pass, use LTO=none for clean section bounds & fast profiling build
-# For PGO production release (PGO=use), upgrade default thin -> full LTO for whole-kernel PGO optimization
+# For PGO instrumentation pass, use LTO=none for clean section bounds & fast profiling build.
+# For PGO production release (PGO=use), keep ThinLTO (with PGO-guided -import-instr-limit=40
+# + hot/cold split): matches Google Pixel/GKI production PGO and avoids 16GB runner OOM on Full LTO.
 if [ "$PGO_MODE" = "generate" ]; then
   LTO_MODE="none"
-elif [ "$PGO_MODE" = "use" ] && [ "$LTO_MODE" = "thin" ]; then
-  LTO_MODE="full"
 fi
 
 echo "=== [1/6] Configuring kernel (gki_defconfig + sprd_gki_x6525.fragment, LTO=$LTO_MODE, PGO=$PGO_MODE, CCACHE=$USE_CCACHE) ==="
