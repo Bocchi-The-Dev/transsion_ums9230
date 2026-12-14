@@ -721,6 +721,7 @@ ifeq ($(KBUILD_EXTMOD),)
 KBUILD_CFLAGS	+= -fprofile-use=$(PGO_PROFILE_FILE) \
 		   -Wno-profile-instr-unprofiled \
 		   -Wno-profile-instr-out-of-date \
+		   -Wno-backend-plugin \
 		   $(call cc-option,-mllvm -hot-cold-split=true)
 endif
 endif

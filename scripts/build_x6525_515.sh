@@ -146,7 +146,9 @@ case "$PGO_MODE" in
       exit 1
     fi
     echo "=== [PGO] Using merged profile: $PGO_PROFDATA ($(du -h "$PGO_PROFDATA" | awk '{print $1}')) ==="
-    scripts/config --file "$OUT_DIR/.config" -d PGO_CLANG
+    # Match PGO-generate CFG (no CFI indirect-call trap blocks) so 100% of
+    # hot scheduler/VFS/locking/PM functions apply profile data without hash mismatch.
+    scripts/config --file "$OUT_DIR/.config" -d PGO_CLANG -d CFI_CLANG -d CFI_CLANG_SHADOW
     MAKE_FLAGS+=("PGO_PROFILE_FILE=$PGO_PROFDATA")
     ;;
   off)
