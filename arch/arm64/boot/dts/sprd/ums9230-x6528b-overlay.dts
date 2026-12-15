@@ -21,7 +21,6 @@
 #include "lcd/lcd_ft8057s_dpt_mipi_hdp_x6528b.dtsi"
 #include "lcd/lcd_dummy_mipi.dtsi"
 #include "battery/ums9230-x6528-battery.dtsi"
-#include "reserved-memory/ums9230-1h10-overlay.dtsi"
 #include "ums9230/wcn.dtsi"
 #include "wcn/wcn_modules.h"
 #include "wcn/chip/wcn-integrate-sharkl6-register.dtsi"
@@ -99,6 +98,10 @@
 };
 
 &reserved_memory {
+	protected_reserved: protected-mem@80003000 {
+		reg = <0x0 0x80003000 0x0 0x00002000>;
+	};
+
 	audiodsp-mem@88f00000 {
 		reg = <0x0 0x89000000 0x0 0x00600000>;
 	};
@@ -107,17 +110,23 @@
 		reg = <0x0 0x9e000000 0x0 0x00ab0000>;
 	};
 
+	oemcrypto_reserved: oemcrypto@b6100000 {
+		reg = <0x0 0xb6100000 0x0 0x01100000>;
+	};
+
 	tkv_reserved: tkv-mem@b7200000 {
 		reg = <0x0 0xb7200000 0x0 0x8000>;
 		no-map;
 	};
 
-	/delete-node/ widevine@e4c00000;
-
-	widevine_x6528: widevine@df400000 {
+	widevine_reserved: widevine@df400000 {
 		compatible = "shared-dma-pool";
 		reg = <0x0 0xdf400000 0x0 0x10400000>;
 		reusable;
+	};
+
+	fd_reserved: faceid-mem@ffa70000 {
+		reg = <0x0 0xffa70000 0x0 0x00500000>;
 	};
 };
 
