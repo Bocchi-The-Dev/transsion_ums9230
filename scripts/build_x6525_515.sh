@@ -1347,6 +1347,79 @@ if [ -d "$USB_OFFLOAD_DIR" ] && ! grep -q 'sound/usb' "$USB_OFFLOAD_DIR/Kbuild";
   sed -i '1i ccflags-y += -I$(srctree)/sound/usb' "$USB_OFFLOAD_DIR/Kbuild"
 fi
 
+# 4d2) Fix Realme ODM hacks in SC2730 3.5mm headset detection & external speaker PA mode
+#  - Re-enable sprd_detect_type_through_mdet() (#if 0 -> #if 1) so 4-pole headsets wait for MDET.
+#  - When MDET does not assert (3-pole or high-Z mic with INSERT_ALL/GDET/LDETH/LDETL=1, STS0=0xB800),
+#    report SND_JACK_HEADPHONE instead of 0 (unplugged) so Android mutes Ext Spk and routes to headphones
+#    while keeping HDST_MDET_EIC armed for automatic late upgrade to SND_JACK_HEADSET.
+#  - Raise GENERAL_SPK_MODE from 10 -> 16 so Transsion's stock sprd,spk-ext-pa-info mode=13 isn't clamped to 0.
+HDST_SC2730_C="$MODULES_DIR/kernel5.15/audio/sprd/codec/sprd/sc2730/codec/sprd-headset-sc2730.c"
+if [ -f "$HDST_SC2730_C" ]; then
+  python3 - "$HDST_SC2730_C" <<'PYEOF'
+import sys
+p = sys.argv[1]
+s = open(p, "r").read()
+
+old_mdet = (
+    "static enum sprd_headset_type\n"
+    "sprd_detect_type_through_mdet(struct sprd_headset *hdst)\n"
+    "{\n"
+    "\tenum sprd_headset_type headset_type;\n"
+    "\thdst->mdet_tried = true;\n"
+    "\theadset_type = HEADSET_ELINE_NO_TOTAL;\n"
+    "\n"
+    "#if 0\n"
+)
+new_mdet = (
+    "static enum sprd_headset_type\n"
+    "sprd_detect_type_through_mdet(struct sprd_headset *hdst)\n"
+    "{\n"
+    "\tenum sprd_headset_type headset_type;\n"
+    "\thdst->mdet_tried = true;\n"
+    "\theadset_type = HEADSET_ELINE_NO_TOTAL;\n"
+    "\n"
+    "#if 1\n"
+)
+if old_mdet in s:
+    s = s.replace(old_mdet, new_mdet, 1)
+elif new_mdet not in s:
+    raise SystemExit("ERROR: Failed to find #if 0 in sprd_detect_type_through_mdet()")
+
+old_eline = (
+    "\tcase HEADSET_ELINE_NO_TOTAL:\n"
+    "\t\thdst->headphone = HEADSET_ELINE_NO_TOTAL;\n"
+    "\t\thdst->plug_state_last = 1;\n"
+    "\t\thdst->report = 0;\n"
+    "\t\tsprd_headset_jack_report(hdst, &hdst->hdst_jack,\n"
+    "\t\t\t0, SPRD_HEADSET_JACK_MASK);\n"
+)
+new_eline = (
+    "\tcase HEADSET_ELINE_NO_TOTAL:\n"
+    "\t\thdst->headphone = HEADSET_NO_MIC;\n"
+    "\t\thdst->hdst_type_status = SND_JACK_HEADPHONE;\n"
+    "\t\tif (hdst->report == 0) {\n"
+    "\t\t\tsprd_headset_jack_report(hdst, &hdst->hdst_jack,\n"
+    "\t\t\t\thdst->hdst_type_status, SND_JACK_HEADPHONE);\n"
+    "\t\t\thdst->hdst_hw_status = HW_INSERT_ALL_PLUG_IN;\n"
+    "\t\t\thdst->plug_state_last = 1;\n"
+    "\t\t}\n"
+    "\t\thdst->report = 1;\n"
+)
+if old_eline in s:
+    s = s.replace(old_eline, new_eline, 1)
+elif new_eline not in s:
+    raise SystemExit("ERROR: Failed to find HEADSET_ELINE_NO_TOTAL report block in sprd-headset-sc2730.c")
+
+open(p, "w").write(s)
+print("Patched sprd-headset-sc2730.c: restored MDET wait + 3-pole SND_JACK_HEADPHONE fallback")
+PYEOF
+fi
+
+CARD_HOOK_C="$MODULES_DIR/kernel5.15/audio/sprd/machine/sprd_card/sprd-asoc-card-utils-hook.c"
+if [ -f "$CARD_HOOK_C" ]; then
+  sed -i 's/#define GENERAL_SPK_MODE 10/#define GENERAL_SPK_MODE 16/' "$CARD_HOOK_C"
+fi
+
 # 4e) Inject /dev/ion + /dev/sprd_ion -> dma_heap compatibility bridge into sprd-dmabuf.c
 # Stock X6525 5.4 /vendor HALs (mali_gralloc allocator@4.0, libmemion, camera, VSP/OMX)
 # open /dev/ion and /dev/sprd_ion (ION ABI v2 + ION_IOC_PHY). Bridging directly to 5.15
