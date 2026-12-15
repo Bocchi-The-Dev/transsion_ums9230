@@ -1446,18 +1446,109 @@ if [ -d "$USB_OFFLOAD_DIR" ] && ! grep -q 'sound/usb' "$USB_OFFLOAD_DIR/Kbuild";
   sed -i '1i ccflags-y += -I$(srctree)/sound/usb' "$USB_OFFLOAD_DIR/Kbuild"
 fi
 
-# 4d2) Fix Realme ODM hacks in SC2730 3.5mm headset detection & external speaker PA mode
+# 4d2) Fix Realme ODM hacks & Android extcon reporting in SC2730 3.5mm headset & speaker PA
 #  - Re-enable sprd_detect_type_through_mdet() (#if 0 -> #if 1) so 4-pole headsets wait for MDET.
 #  - When MDET does not assert (3-pole or high-Z mic with INSERT_ALL/GDET/LDETH/LDETL=1, STS0=0xB800),
-#    report SND_JACK_HEADPHONE instead of 0 (unplugged) so Android mutes Ext Spk and routes to headphones
-#    while keeping HDST_MDET_EIC armed for automatic late upgrade to SND_JACK_HEADSET.
+#    report SND_JACK_HEADPHONE instead of 0 (unplugged) while keeping HDST_MDET_EIC armed for upgrade.
+#  - Register a dedicated extcon device (EXTCON_JACK_HEADPHONE + EXTCON_JACK_MICROPHONE) in
+#    sprd-headset-sc2730.c and sync AOSP WiredAccessoryExtconObserver semantics (4-pole: MICROPHONE=1,
+#    HEADPHONE=0 -> BIT_HEADSET; 3-pole: HEADPHONE=1, MICROPHONE=0 -> BIT_HEADSET_NO_MIC; unplug: 0/0)
+#    so both Stock ROM (devinputjack=true) and AOSP/GSI ROMs (devinputjack=false) route audio cleanly.
 #  - Raise GENERAL_SPK_MODE from 10 -> 16 so Transsion's stock sprd,spk-ext-pa-info mode=13 isn't clamped to 0.
+HDST_SC2730_H="$MODULES_DIR/kernel5.15/audio/sprd/codec/sprd/sc2730/codec/sprd-headset-2730.h"
 HDST_SC2730_C="$MODULES_DIR/kernel5.15/audio/sprd/codec/sprd/sc2730/codec/sprd-headset-sc2730.c"
+if [ -f "$HDST_SC2730_H" ]; then
+  python3 - "$HDST_SC2730_H" <<'PYEOF'
+import sys
+p = sys.argv[1]
+s = open(p, "r").read()
+old_edev = "\tstruct extcon_dev *edev;\n"
+new_edev = "\tstruct extcon_dev *edev;\n\tstruct extcon_dev *jack_edev;\n"
+if "struct extcon_dev *jack_edev;" not in s:
+    if old_edev not in s:
+        raise SystemExit("ERROR: Failed to find struct extcon_dev *edev in sprd-headset-2730.h")
+    s = s.replace(old_edev, new_edev, 1)
+    open(p, "w").write(s)
+print("Patched sprd-headset-2730.h: added jack_edev to struct sprd_headset")
+PYEOF
+fi
 if [ -f "$HDST_SC2730_C" ]; then
   python3 - "$HDST_SC2730_C" <<'PYEOF'
 import sys
 p = sys.argv[1]
 s = open(p, "r").read()
+
+old_inc = "#include <linux/extcon.h>\n"
+new_inc = "#include <linux/extcon.h>\n#include <linux/extcon-provider.h>\n"
+if "#include <linux/extcon-provider.h>" not in s:
+    if old_inc not in s:
+        raise SystemExit("ERROR: Failed to find #include <linux/extcon.h> in sprd-headset-sc2730.c")
+    s = s.replace(old_inc, new_inc, 1)
+
+old_report = (
+    "static void sprd_headset_jack_report(struct sprd_headset *hdst,\n"
+    "\tstruct snd_soc_jack *jack, int status, int mask)\n"
+    "{\n"
+    "\tif (mask & SND_JACK_HEADPHONE)\n"
+    "\t\tdapm_jack_switch_control(hdst->codec, !!status);\n"
+    "\n"
+    "\tsnd_soc_jack_report(jack, status, mask);\n"
+    "}\n"
+)
+new_report = (
+    "static const unsigned int sprd_hdst_extcon_cable[] = {\n"
+    "\tEXTCON_JACK_HEADPHONE,\n"
+    "\tEXTCON_JACK_MICROPHONE,\n"
+    "\tEXTCON_NONE,\n"
+    "};\n"
+    "\n"
+    "static void sprd_headset_jack_report(struct sprd_headset *hdst,\n"
+    "\tstruct snd_soc_jack *jack, int status, int mask)\n"
+    "{\n"
+    "\tif (mask & SND_JACK_HEADPHONE)\n"
+    "\t\tdapm_jack_switch_control(hdst->codec, !!status);\n"
+    "\n"
+    "\tsnd_soc_jack_report(jack, status, mask);\n"
+    "\n"
+    "\tif (jack == &hdst->hdst_jack && hdst->jack_edev) {\n"
+    "\t\tbool has_mic = !!(status & SND_JACK_MICROPHONE);\n"
+    "\t\tbool has_hp = !!(status & SND_JACK_HEADPHONE);\n"
+    "\n"
+    "\t\textcon_set_state(hdst->jack_edev, EXTCON_JACK_MICROPHONE, has_mic);\n"
+    "\t\textcon_set_state(hdst->jack_edev, EXTCON_JACK_HEADPHONE,\n"
+    "\t\t\t\t has_hp && !has_mic);\n"
+    "\t\textcon_sync(hdst->jack_edev,\n"
+    "\t\t\t    has_mic ? EXTCON_JACK_MICROPHONE : EXTCON_JACK_HEADPHONE);\n"
+    "\t}\n"
+    "}\n"
+)
+if old_report in s:
+    s = s.replace(old_report, new_report, 1)
+elif new_report not in s:
+    raise SystemExit("ERROR: Failed to find sprd_headset_jack_report() in sprd-headset-sc2730.c")
+
+old_reg = "\tsprd_headset_debug_sysfs_init();\n"
+new_reg = (
+    "\tsprd_headset_debug_sysfs_init();\n"
+    "\thdst->jack_edev = devm_extcon_dev_allocate(dev, sprd_hdst_extcon_cable);\n"
+    "\tif (IS_ERR(hdst->jack_edev)) {\n"
+    "\t\tpr_warn(\"sprd_headset: extcon allocate failed (%ld)\\n\",\n"
+    "\t\t\tPTR_ERR(hdst->jack_edev));\n"
+    "\t\thdst->jack_edev = NULL;\n"
+    "\t} else {\n"
+    "\t\tret = devm_extcon_dev_register(dev, hdst->jack_edev);\n"
+    "\t\tif (ret) {\n"
+    "\t\t\tpr_warn(\"sprd_headset: extcon register failed (%d)\\n\", ret);\n"
+    "\t\t\thdst->jack_edev = NULL;\n"
+    "\t\t} else {\n"
+    "\t\t\tpr_info(\"sprd_headset: registered extcon jack device\\n\");\n"
+    "\t\t}\n"
+    "\t}\n"
+)
+if "registered extcon jack device" not in s:
+    if old_reg not in s:
+        raise SystemExit("ERROR: Failed to find sprd_headset_debug_sysfs_init() in sprd-headset-sc2730.c")
+    s = s.replace(old_reg, new_reg, 1)
 
 old_mdet = (
     "static enum sprd_headset_type\n"
@@ -1516,7 +1607,7 @@ elif new_eline not in s:
     raise SystemExit("ERROR: Failed to find HEADSET_ELINE_NO_TOTAL report block in sprd-headset-sc2730.c")
 
 open(p, "w").write(s)
-print("Patched sprd-headset-sc2730.c: restored MDET wait + 3-pole SND_JACK_HEADPHONE fallback")
+print("Patched sprd-headset-sc2730.c: extcon jack reporting + MDET wait + 3-pole fallback")
 PYEOF
 fi
 
@@ -2562,8 +2653,11 @@ for req in ("sprd-pmic-spi.ko", "sc2730-regulator.ko", "sdhci-sprd.ko", "ufs_spr
     assert req in vb_set, f"CRITICAL: {req} missing from vendor_boot!"
 for req in ("goodix_fp.ko", "mali_kbase.ko", "vpu.ko", "sprd_camera.ko", "flash_ic_ocp81375.ko", "flash_ic_aw36515.ko", "snd-soc-sipa.ko", "snd-soc-sprd-card.ko", "snd-soc-sprd-vbc-v4.ko", "snd-soc-sprd-codec-sc2730.ko", "nfc_i2c.ko"):
     assert req in vd_set, f"CRITICAL: {req} missing from vendor_dlkm!"
-assert b"no mdet -> 3pole fallback" in open(f"{vd_dir}/snd-soc-sprd-codec-sc2730.ko", "rb").read(), \
+hdst_ko = open(f"{vd_dir}/snd-soc-sprd-codec-sc2730.ko", "rb").read()
+assert b"no mdet -> 3pole fallback" in hdst_ko, \
     "CRITICAL: snd-soc-sprd-codec-sc2730.ko missing 3.5mm headset 3pole fallback patch!"
+assert b"registered extcon jack device" in hdst_ko, \
+    "CRITICAL: snd-soc-sprd-codec-sc2730.ko missing extcon jack device patch!"
 
 # 5. Verify topological order on all 5 load files
 def verify_order(path, pool, preloaded):
