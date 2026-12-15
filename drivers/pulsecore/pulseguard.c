@@ -93,10 +93,13 @@ static int pg_evaluate_locked_free(void)
 {
 	unsigned int headroom = pulsecore_thermflow_headroom();
 	int pressure = pulsecore_memsched_pressure();
+	int io_pres = pulsecore_memsched_io_pressure();
 	int therm_pen = (int)(((PC_FP_ONE - min(headroom, PC_FP_ONE)) * 50U) >> 10);
-	int pres_pen = (int)((clamp(pressure, 0, (int)PC_FP_ONE) * 25) >> 10);
+	int pres_weight = pc_is_low_ram() ? 35 : 25;
+	int pres_pen = (int)((clamp(pressure, 0, (int)PC_FP_ONE) * pres_weight) >> 10);
+	int io_pen = (int)((clamp(io_pres, 0, (int)PC_FP_ONE) * 25) >> 10);
 	int oom_pen = pg_oom_penalty_now();
-	int score = clamp(100 - therm_pen - pres_pen - oom_pen, 0, 100);
+	int score = clamp(100 - therm_pen - pres_pen - io_pen - oom_pen, 0, 100);
 	int prev = atomic_read(&pg_state);
 	int next = prev;
 	int deg_th = (int)READ_ONCE(pg_degraded_thresh);
@@ -170,15 +173,17 @@ static int pg_panic_cb(struct notifier_block *nb, unsigned long action, void *da
 	if (st < 0 || st >= PG_STATE_MAX)
 		st = PG_STATE_NORMAL;
 
-	pr_emerg("PulseCore %s blackbox: enabled=%d profile=%s guard=%s health=%d trips=%d headroom=%u pressure=%d oom=%d launch=%d boost=%d\n",
+	pr_emerg("PulseCore %s blackbox: enabled=%d profile=%s low_ram=%d guard=%s health=%d trips=%d headroom=%u pressure=%d io_pressure=%d oom=%d launch=%d boost=%d\n",
 		 PULSECORE_VERSION,
 		 pc_running() ? 1 : 0,
 		 pulsecore_profile_name(pulsecore_profile()),
+		 pc_is_low_ram() ? 1 : 0,
 		 pg_state_names[st],
 		 atomic_read(&pg_last_score),
 		 atomic_read(&pg_guard_trips),
 		 pulsecore_thermflow_headroom(),
 		 pulsecore_memsched_pressure(),
+		 pulsecore_memsched_io_pressure(),
 		 atomic_read(&pg_oom_total),
 		 pulsecore_framepulse_launch_active() ? 1 : 0,
 		 pulsecore_framepulse_boost_active() ? 1 : 0);
@@ -198,10 +203,12 @@ int pg_telemetry_snprint(char *buf, size_t size)
 		st = PG_STATE_NORMAL;
 
 	return scnprintf(buf, size,
-			 "pg_enabled=%d\npg_state=%s\npg_health=%d\npg_trips=%d\npg_oom_total=%d\npg_oom_recent=%d\n",
+			 "pg_enabled=%d\npg_state=%s\npg_health=%d\npg_io_pressure=%d\npg_low_ram=%d\npg_trips=%d\npg_oom_total=%d\npg_oom_recent=%d\n",
 			 atomic_read(&pg_enabled),
 			 pg_state_names[st],
 			 atomic_read(&pg_last_score),
+			 pulsecore_memsched_io_pressure(),
+			 pc_is_low_ram() ? 1 : 0,
 			 atomic_read(&pg_guard_trips),
 			 atomic_read(&pg_oom_total),
 			 atomic_read(&pg_oom_recent));

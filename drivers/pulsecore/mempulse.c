@@ -69,14 +69,16 @@ static DEFINE_PER_CPU(unsigned long, mp_fg_switches);
 
 static void mp_apply_profile(const struct pc_profile_data *cfg)
 {
+	unsigned int chain_cap = pc_is_low_ram() ? 1U : MP_FG_CHAIN_MAX;
+
 	WRITE_ONCE(swappiness_bias, cfg->mp_swappiness_bias);
 	WRITE_ONCE(mglru_min_ttl_ms, cfg->mp_mglru_min_ttl_ms);
 	WRITE_ONCE(touch_ttl_boost_ms, cfg->mp_touch_ttl_boost_ms);
 	WRITE_ONCE(fg_chain_depth,
-		   min_t(unsigned int, cfg->mp_fg_chain_depth, MP_FG_CHAIN_MAX));
+		   min_t(unsigned int, cfg->mp_fg_chain_depth, chain_cap));
 	WRITE_ONCE(fg_swap_cluster,
 		   min_t(unsigned int, cfg->mp_fg_swap_cluster,
-			 MP_SWAP_CLUSTER_MAX));
+			 pc_is_low_ram() ? 1U : MP_SWAP_CLUSTER_MAX));
 	if (cfg->mp_zram_comp) {
 		mutex_lock(&mp_zram_lock);
 		strlcpy(zram_comp_algo, cfg->mp_zram_comp, sizeof(zram_comp_algo));
@@ -201,17 +203,22 @@ EXPORT_SYMBOL_GPL(pulsecore_mempulse_note_fg_task);
  */
 unsigned int pulsecore_mempulse_mglru_ttl_ms(unsigned int fallback_ms)
 {
-	unsigned int ttl;
+	unsigned int ttl, cap;
 
 	if (!pc_running() || !atomic_read(&mp_enabled))
 		return fallback_ms;
 
-	ttl = READ_ONCE(mglru_min_ttl_ms);
+	/* Drop working-set TTL immediately under real memory pressure to prevent stalls. */
+	if (pulsecore_memsched_pressure() >= 512 || pulsecore_guard_is_degraded())
+		return 0;
+
+	cap = pc_is_low_ram() ? 500U : MP_TOUCH_TTL_CAP_MS;
+	ttl = min(READ_ONCE(mglru_min_ttl_ms), cap);
 	if (pulsecore_framepulse_boost_active()) {
 		unsigned int extra = READ_ONCE(touch_ttl_boost_ms);
 
-		if (extra && ttl < MP_TOUCH_TTL_CAP_MS)
-			ttl = min(ttl + extra, MP_TOUCH_TTL_CAP_MS);
+		if (extra && ttl < cap)
+			ttl = min(ttl + extra, cap);
 	}
 	return ttl;
 }
@@ -219,20 +226,39 @@ EXPORT_SYMBOL_GPL(pulsecore_mempulse_mglru_ttl_ms);
 
 /*
  * Wired into both MGLRU get_swappiness() and classic get_scan_count().
- * Foreground direct reclaim protection: when a foreground/visible task hits
- * direct reclaim (not kswapd), lower swappiness by -30 (floor 10) so it drops
- * clean file cache immediately instead of stalling on synchronous ZRAM swap.
+ * I/O-aware ZRAM swappiness (v1.4.0):
+ * - On <=3.2GB RAM (eMMC/low-RAM), keep swappiness >= 100 and bias upward
+ *   (+20..+40, cap 160) when PSI_IO rises so cold anon swaps to fast in-RAM
+ *   lz4kd ZRAM instead of evicting APK/DEX/SO code cache onto slow eMMC.
+ * - On 4GB/8GB+, preserve foreground direct-reclaim fast-path (-20) when storage
+ *   I/O is calm, and shift +15 toward lz4kd ZRAM during heavy storage stalls.
  */
 int pulsecore_mempulse_effective_swappiness(int base)
 {
-	int sw;
+	int sw, io_pres;
 
 	if (!pc_running() || !atomic_read(&mp_enabled))
 		return base;
+
 	sw = base + READ_ONCE(swappiness_bias);
-	if (!current_is_kswapd() && current->signal &&
-	    READ_ONCE(current->signal->oom_score_adj) <= 200)
-		sw = max(sw - 30, 10);
+	io_pres = pulsecore_memsched_io_pressure();
+
+	if (pc_is_low_ram()) {
+		if (sw < 100)
+			sw = 100;
+		if (io_pres >= 384)
+			sw += 40;
+		else if (io_pres >= 192)
+			sw += 20;
+		return clamp(sw, 100, 160);
+	}
+
+	if (io_pres >= 256) {
+		sw += 15;
+	} else if (io_pres < 192 && !current_is_kswapd() && current->signal &&
+		   READ_ONCE(current->signal->oom_score_adj) <= 200) {
+		sw = max(sw - 20, 20);
+	}
 	return clamp(sw, 0, 200);
 }
 EXPORT_SYMBOL_GPL(pulsecore_mempulse_effective_swappiness);
@@ -245,19 +271,24 @@ EXPORT_SYMBOL_GPL(pulsecore_mempulse_effective_swappiness);
 bool pulsecore_mempulse_task_is_protected(struct task_struct *task)
 {
 	bool prot = false;
+	bool severe = pulsecore_guard_is_degraded() ||
+		      pulsecore_memsched_pressure() >= 768;
 
 	if (!pc_running() || !atomic_read(&mp_enabled) || !task)
 		return false;
 
+	/* On severe pressure / degraded low-RAM, only protect essential system/audio/adj<=0. */
 	if (task->signal) {
 		short adj = READ_ONCE(task->signal->oom_score_adj);
 
-		if (adj <= 100)
+		if (adj <= (severe ? 0 : 100))
 			prot = true;
 	}
 
-	if (!prot && (mp_task_group_in_fg_chain(task) ||
-		      pulsecore_is_audio_thread(task)))
+	if (!prot && pulsecore_is_audio_thread(task))
+		prot = true;
+
+	if (!prot && !severe && mp_task_group_in_fg_chain(task))
 		prot = true;
 
 	if (prot)
@@ -277,6 +308,11 @@ bool pulsecore_mempulse_allow_proactive_compact(void)
 {
 	if (!pc_running() || !atomic_read(&mp_enabled) ||
 	    !READ_ONCE(compact_gate))
+		return true;
+
+	/* Never starve kcompactd under low-RAM/degraded fragmentation pressure. */
+	if (pulsecore_guard_is_degraded() ||
+	    (pc_is_low_ram() && pulsecore_memsched_pressure() >= 384))
 		return true;
 
 	if (pulsecore_framepulse_boost_active() ||
@@ -368,6 +404,9 @@ unsigned long long pulsecore_mempulse_scale_slab_scan(unsigned long long delta,
 		return delta;
 
 	if (pulsecore_guard_boost_scale() < PC_FP_ONE)
+		return delta;
+
+	if (pc_is_low_ram() && pulsecore_memsched_pressure() >= 256)
 		return delta;
 
 	if (pulsecore_framepulse_boost_active() ||

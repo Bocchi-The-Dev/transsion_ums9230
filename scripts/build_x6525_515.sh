@@ -307,6 +307,105 @@ void get_hardware_info_data(enum hardware_id id, const void *data) {}
 EOF
 fi
 
+# 4b2) Adapt novatek_nt36528_spi (Hot 40i NT36528) & focaltech_touch (Smart 8 + Hot 40i FT8057S)
+# Both drivers gate on lcd_name in module_init before spi_register_driver(), so all 3 touch drivers
+# share spi3@0 with zero CS0 probe conflict.
+NVT_DIR="$MODULES_DIR/kernel5.15/touchscreen/novatek_nt36528_spi"
+if [ -d "$NVT_DIR" ]; then
+  python3 - "$NVT_DIR/nt36xxx.c" "$NVT_DIR/nt36xxx.h" "$NVT_DIR/Kbuild" <<'PYEOF'
+import sys
+p_c, p_h, p_kb = sys.argv[1], sys.argv[2], sys.argv[3]
+
+sc = open(p_c, "r").read()
+assert '"lcd_nt36528_boe_mipi_hdp"' in sc or '"lcd_nt36528_djn_mipi_hdp"' in sc, "Missing LCD_NAME_NT36528_BOE in nt36xxx.c"
+sc = sc.replace('"lcd_nt36528_boe_mipi_hdp"', '"lcd_nt36528_djn_mipi_hdp"')
+sc = sc.replace('"lcd_nt36528_kti_mipi_hdp"', '"nt36528"')
+open(p_c, "w").write(sc)
+
+sh = open(p_h, "r").read()
+assert '"nt36528_truly_ts_fw.bin"' in sh or '"novatek_ts_fw.bin"' in sh, "Missing BOOT_UPDATE_FIRMWARE_NAME in nt36xxx.h"
+sh = sh.replace('"nt36528_truly_ts_fw.bin"', '"novatek_ts_fw.bin"')
+sh = sh.replace('"nt36528_ts_mp.bin"', '"novatek_ts_mp.bin"')
+sh = sh.replace("#define NVT_DEBUG 1", "#define NVT_DEBUG 0")
+open(p_h, "w").write(sh)
+
+kb = "\n".join(l for l in open(p_kb, "r").read().splitlines() if "-DDEBUG" not in l) + "\n"
+open(p_kb, "w").write(kb)
+print("Patched novatek_nt36528_spi: Hot 40i NT36528 lcd_name gate + novatek_ts_fw.bin + quiet logs")
+PYEOF
+fi
+
+FTS_DIR="$MODULES_DIR/kernel5.15/touchscreen/odm/focaltech_touch"
+if [ -d "$FTS_DIR" ]; then
+  python3 - "$FTS_DIR/focaltech_config.h" "$FTS_DIR/focaltech_core.h" "$FTS_DIR/focaltech_flash_spi.c" "$FTS_DIR/focaltech_test.c" "$FTS_DIR/focaltech_spi_v2.c" "$FTS_DIR/Kbuild" <<'PYEOF'
+import sys
+p_cfg, p_ch, p_fl, p_tst, p_spi, p_kb = sys.argv[1:7]
+
+cfg = open(p_cfg, "r").read()
+if "#define FTS_CHIP_TYPE   _FT8057P" in cfg:
+    cfg = cfg.replace("#define FTS_CHIP_TYPE   _FT8057P", "//#define FTS_CHIP_TYPE   _FT8057P", 1)
+    cfg = cfg.replace("//#define FTS_CHIP_TYPE   _FT8057S", "#define FTS_CHIP_TYPE   _FT8057S", 1)
+assert "\n#define FTS_CHIP_TYPE   _FT8057S\n" in cfg, "Failed to switch FTS_CHIP_TYPE to _FT8057S"
+open(p_cfg, "w").write(cfg)
+
+ch = open(p_ch, "r").read()
+assert '"lcd_ft8057p_ld_mipi_hd"' in ch or '"lcd_ft8057s_dpt_mipi_hdp"' in ch, "Missing LCD_NAME_LT in focaltech_core.h"
+ch = ch.replace('"lcd_ft8057p_ld_mipi_hd"', '"lcd_ft8057s_dpt_mipi_hdp"')
+ch = ch.replace('"lcd_ft8057p_s_ld_mipi_hd"', '"ft8057"')
+open(p_ch, "w").write(ch)
+
+fl = open(p_fl, "r").read()
+fl = fl.replace('#include "linux/hardware_info.h"\n', "")
+fl = fl.replace("        get_hardware_info_data(HWID_CTP_FW_INFO,firmware_version);\n", "")
+fl = fl.replace("        get_hardware_info_data(HWID_CTP_DRIVER, FTS_HWID_CTP_DRIVER);\n", "")
+old_fw1 = (
+    "\tif (strstr(lcd_name,LCD_NAME_LT)) {\n"
+    "\tsnprintf(fwname, FILE_NAME_LENGTH, \"%s%s.bin\", \\\n"
+    "                 FTS_FW_NAME_PREX_WITH_REQUEST, upg->module_info->vendor_name);\n"
+    "\t} else if (strstr(lcd_name,LCD_NAME_HK)) {\n"
+    "\tsnprintf(fwname, FILE_NAME_LENGTH, \"%s%s.bin\", \\\n"
+    "                 FTS_FW_NAME_PREX_WITH_REQUEST_HK, upg->module_info->vendor_name);\n"
+    "\t\t\t\t}"
+)
+new_fw1 = '\tsnprintf(fwname, FILE_NAME_LENGTH, "focaltech_ts_fw.bin");'
+if old_fw1 in fl:
+    fl = fl.replace(old_fw1, new_fw1, 1)
+elif new_fw1 not in fl:
+    raise SystemExit("ERROR: Failed to find first fwname block in focaltech_flash_spi.c")
+
+old_fw2 = (
+    "\tif (strstr(lcd_name,LCD_NAME_LT)) {\n"
+    "\tsnprintf(fwname, FILE_NAME_LENGTH, \"%s%s.bin\", \\\n"
+    "             FTS_FW_NAME_PREX_WITH_REQUEST, \\\n"
+    "             upg->module_info->vendor_name);\n"
+    "    } else if (strstr(lcd_name,LCD_NAME_HK)) {\n"
+    "\tsnprintf(fwname, FILE_NAME_LENGTH, \"%s%s.bin\", \\\n"
+    "             FTS_FW_NAME_PREX_WITH_REQUEST_HK, \\\n"
+    "             upg->module_info->vendor_name);\n"
+    "\t}"
+)
+if old_fw2 in fl:
+    fl = fl.replace(old_fw2, new_fw1, 1)
+elif fl.count(new_fw1) < 2:
+    raise SystemExit("ERROR: Failed to find second fwname block in focaltech_flash_spi.c")
+open(p_fl, "w").write(fl)
+
+tst = open(p_tst, "r").read()
+tst = tst.replace("extern int touch_black_test;", "static int touch_black_test = 0;")
+tst = tst.replace("extern int tp_gesture;", "static int tp_gesture = 0;")
+assert "static int touch_black_test = 0;" in tst and "static int tp_gesture = 0;" in tst, "Failed to localize focaltech_test.c globals"
+open(p_tst, "w").write(tst)
+
+spi_s = open(p_spi, "r").read()
+spi_s = spi_s.replace("while(*s != ' ')", "while(*s != ' ' && *s != '\\0')")
+open(p_spi, "w").write(spi_s)
+
+kb = "\n".join(l for l in open(p_kb, "r").read().splitlines() if "-DDEBUG" not in l) + "\n"
+open(p_kb, "w").write(kb)
+print("Patched focaltech_touch: FT8057S chip ID + lcd_name gate + focaltech_ts_fw.bin + self-contained globals")
+PYEOF
+fi
+
 # 4c) Adapt silead_fp for X6525 (vddldo1 regulator power, non-fatal pinctrl, strip hardware_info)
 SILEAD_DIR="$MODULES_DIR/kernel5.15/input/fingerprint/silead"
 if [ -d "$SILEAD_DIR" ]; then
@@ -1369,12 +1468,17 @@ old_mdet = (
     "\theadset_type = HEADSET_ELINE_NO_TOTAL;\n"
     "\n"
     "#if 0\n"
+    "\tunsigned long rc;\n"
+    "\tint ret;\n"
 )
 new_mdet = (
     "static enum sprd_headset_type\n"
     "sprd_detect_type_through_mdet(struct sprd_headset *hdst)\n"
     "{\n"
     "\tenum sprd_headset_type headset_type;\n"
+    "\tunsigned long rc;\n"
+    "\tint ret;\n"
+    "\n"
     "\thdst->mdet_tried = true;\n"
     "\theadset_type = HEADSET_ELINE_NO_TOTAL;\n"
     "\n"
@@ -1395,6 +1499,7 @@ old_eline = (
 )
 new_eline = (
     "\tcase HEADSET_ELINE_NO_TOTAL:\n"
+    "\t\tpr_info(\"sprd_headset: no mdet -> 3pole fallback (SND_JACK_HEADPHONE)\\n\");\n"
     "\t\thdst->headphone = HEADSET_NO_MIC;\n"
     "\t\thdst->hdst_type_status = SND_JACK_HEADPHONE;\n"
     "\t\tif (hdst->report == 0) {\n"
@@ -1949,6 +2054,8 @@ REQUIRED_EXT_MODULES=(
 
 OPTIONAL_EXT_MODULES=(
   "kernel5.15/touchscreen/odm/omnivision_tcm"
+  "kernel5.15/touchscreen/novatek_nt36528_spi"
+  "kernel5.15/touchscreen/odm/focaltech_touch"
   "kernel5.15/input/fingerprint/silead"
   "kernel5.15/wcn/bsp/unisoc_wcn_bsp"
   "kernel5.15/wcn/bluetooth/driver"
@@ -2234,7 +2341,7 @@ vb_seeds = [
     "sprd_tcpm", "sc27xx_typec", "sc27xx_pd", "musb_hdrc", "musb_sprd",
     "sprd-dma", "unisoc-iommu", "ion_ipc_trusty", "sprd-dmabuf", "cma_heap", "system_heap",
     "apsys-dvfs", "sprd-gsp", "sprd-drm",
-    "omnivision_tcm-modules",
+    "omnivision_tcm-modules", "novatek_nt36528_spi_ts", "focaltech_touch-modules",
     "sprd_battery_info", "sc27xx_fuel_gauge", "aw32257_charger", "sc76930_charger", "sprd-charger-manager",
     "zsmalloc", "zram",
 ]
@@ -2428,6 +2535,9 @@ for ovl_name, exp_hw in [
         mb = open(merged_dtb, "rb").read()
         assert exp_hw in mb, f"Merged {ovl_name} missing {exp_hw!r}!"
         assert b"tkv-mem@b7200000" in mb, f"Merged {ovl_name} missing tkv-mem@b7200000!"
+        if "x6528" in ovl_name:
+            assert b"widevine@df400000" in mb, f"Merged {ovl_name} missing widevine@df400000!"
+            assert b"widevine@e4c00000" not in mb, f"Merged {ovl_name} still has overlapping widevine@e4c00000!"
         print(f"  fdtoverlay merge test ({ovl_name}): PASS ({len(ovl_fixups)} fixups OK)")
 
 # Check wrapped vendor_boot DTB & 21-entry multi-device DTBO table
@@ -2447,11 +2557,13 @@ for path, exp_cnt, check_entries in [
 # 3. Verify 0 duplicate WCN/GNSS modules
 assert not os.path.exists(f"{all_dir}/wcn_bsp.ko"), "Duplicate wcn_bsp.ko still present!"
 
-# 4. Verify critical boot modules are in vendor_boot and goodix_fp is in vendor_dlkm
-for req in ("sprd-pmic-spi.ko", "sc2730-regulator.ko", "sdhci-sprd.ko", "ufs_sprd.ko", "aw32257_charger.ko", "sc76930_charger.ko", "sysdump.ko", "sprd_usbpinmux.ko", "extcon-usb-gpio.ko", "sprd_power_manager.ko", "sprd-drm.ko", "unisoc_mm_reclaim.ko", "musb_sprd.ko"):
+# 4. Verify critical boot modules are in vendor_boot and vendor_dlkm parity modules exist
+for req in ("sprd-pmic-spi.ko", "sc2730-regulator.ko", "sdhci-sprd.ko", "ufs_sprd.ko", "aw32257_charger.ko", "sc76930_charger.ko", "sysdump.ko", "sprd_usbpinmux.ko", "extcon-usb-gpio.ko", "sprd_power_manager.ko", "sprd-drm.ko", "unisoc_mm_reclaim.ko", "musb_sprd.ko", "omnivision_tcm-modules.ko", "novatek_nt36528_spi_ts.ko", "focaltech_touch-modules.ko"):
     assert req in vb_set, f"CRITICAL: {req} missing from vendor_boot!"
-for req in ("goodix_fp.ko", "mali_kbase.ko", "vpu.ko", "sprd_camera.ko", "flash_ic_ocp81375.ko", "flash_ic_aw36515.ko", "snd-soc-sipa.ko", "snd-soc-sprd-card.ko", "snd-soc-sprd-vbc-v4.ko", "snd-soc-sprd-codec-sc2730.ko"):
+for req in ("goodix_fp.ko", "mali_kbase.ko", "vpu.ko", "sprd_camera.ko", "flash_ic_ocp81375.ko", "flash_ic_aw36515.ko", "snd-soc-sipa.ko", "snd-soc-sprd-card.ko", "snd-soc-sprd-vbc-v4.ko", "snd-soc-sprd-codec-sc2730.ko", "nfc_i2c.ko"):
     assert req in vd_set, f"CRITICAL: {req} missing from vendor_dlkm!"
+assert b"no mdet -> 3pole fallback" in open(f"{vd_dir}/snd-soc-sprd-codec-sc2730.ko", "rb").read(), \
+    "CRITICAL: snd-soc-sprd-codec-sc2730.ko missing 3.5mm headset 3pole fallback patch!"
 
 # 5. Verify topological order on all 5 load files
 def verify_order(path, pool, preloaded):

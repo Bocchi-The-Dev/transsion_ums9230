@@ -91,6 +91,8 @@ unsigned long pulsecore_ioflow_adjust_ra(struct task_struct *task,
 	}
 
 	if (is_fg && !pulsecore_guard_is_degraded() &&
+	    pulsecore_memsched_io_pressure() < 256 &&
+	    pulsecore_memsched_pressure() < 384 &&
 	    (pulsecore_framepulse_boost_active() ||
 	     pulsecore_binderpulse_is_boosted(task) ||
 	     pulsecore_is_audio_thread(task) ||
@@ -98,6 +100,9 @@ unsigned long pulsecore_ioflow_adjust_ra(struct task_struct *task,
 	     pulsecore_profile() == PC_PROFILE_ULTRA)) {
 		unsigned int pct = READ_ONCE(fg_ra_boost_pct);
 		unsigned long ceil = READ_ONCE(max_ra_pages);
+
+		if (pc_is_low_ram() && ceil > 64UL)
+			ceil = 64UL;
 
 		if (io_pages && io_pages < ceil)
 			ceil = io_pages;
@@ -253,8 +258,13 @@ void pulsecore_ioflow_adjust_dirty_limits(struct task_struct *task,
 	    (pulsecore_framepulse_boost_active() ||
 	     pulsecore_memsched_pressure() >= 128 ||
 	     pulsecore_memsched_io_pressure() >= 192)) {
-		*thresh = t - (t >> 2);
-		*bg_thresh = bg - (bg >> 2);
+		if (pc_is_low_ram() || pulsecore_memsched_io_pressure() >= 192) {
+			*thresh = t - (t >> 2) - (t >> 3);
+			*bg_thresh = bg - (bg >> 2) - (bg >> 3);
+		} else {
+			*thresh = t - (t >> 2);
+			*bg_thresh = bg - (bg >> 2);
+		}
 		raw_cpu_inc(io_stat_wb_bg_paced);
 	}
 }

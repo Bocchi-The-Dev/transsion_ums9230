@@ -59,7 +59,7 @@ struct ms_tier_cfg {
 #define MS_ANCHOR_IDLE_MAX_NS	500000ULL /* allow idle rescue once waiting >= 0.5ms */
 
 static const struct ms_tier_cfg ms_tiers[PC_TIER_MAX] = {
-	[PC_TIER_2GB] = { 2500, 320, 320, 320, 1200, true  },
+	[PC_TIER_2GB] = { 3000, 160, 160, 384,  900, false },
 	[PC_TIER_4GB] = { 3500, 224, 256, 256,  900, true  },
 	[PC_TIER_6GB] = { 5000, 144, 160, 192,  700, true  },
 	[PC_TIER_8GB] = { 8000,  80,  96, 128,  500, false },
@@ -112,7 +112,7 @@ static void ms_apply_profile(const struct pc_profile_data *cfg)
 	WRITE_ONCE(profile_penalty_scale,
 		   clamp(cfg->ms_penalty_scale, 256U, 2048U));
 	WRITE_ONCE(bg_little_contain, cfg->ms_bg_little_contain ? 1U : 0U);
-	if (tier >= 0 && tier < PC_TIER_8GB)
+	if (tier > PC_TIER_2GB && tier < PC_TIER_8GB)
 		WRITE_ONCE(protect_fg_preempt,
 			   cfg->ms_protect_fg_preempt ? 1U : 0U);
 }
@@ -379,8 +379,7 @@ EXPORT_SYMBOL_GPL(pulsecore_memsched_scale_vruntime);
 bool pulsecore_memsched_allow_preempt(struct task_struct *wakee,
 				      struct task_struct *curr)
 {
-	if (!pc_running() || !atomic_read(&ms_enabled) ||
-	    !READ_ONCE(protect_fg_preempt) || !wakee || !curr)
+	if (!pc_running() || !atomic_read(&ms_enabled) || !wakee || !curr)
 		return true;
 
 	if (wakee->flags & (PF_KTHREAD | PF_KSWAPD | PF_MEMALLOC | PF_EXITING))
@@ -393,14 +392,17 @@ bool pulsecore_memsched_allow_preempt(struct task_struct *wakee,
 
 	/*
 	 * AudioShield (v1.3.0): always shield running audio/media decoder
-	 * feeders from background preemption (even at pressure == 0) to
-	 * eliminate ALSA/AGDSP DMA buffer underruns ("trrrttt" buzz).
+	 * feeders from background preemption (even on low-RAM/pressure == 0)
+	 * to eliminate ALSA/AGDSP DMA buffer underruns ("trrrttt" buzz).
 	 */
 	if (pulsecore_is_audio_thread(curr)) {
 		raw_cpu_inc(ms_stat_audio_shielded);
 		raw_cpu_inc(ms_stat_shielded);
 		return false;
 	}
+
+	if (!READ_ONCE(protect_fg_preempt))
+		return true;
 
 	if (ms_pressure_now() >= (int)(PC_FP_ONE / 2)) {
 		raw_cpu_inc(ms_stat_shielded);

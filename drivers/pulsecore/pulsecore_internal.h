@@ -83,6 +83,7 @@ extern struct pc_subsys_node pc_subsystems[PC_SUBSYS_MAX];
 extern struct kobject *pc_root_kobj;
 
 bool pc_running(void);
+bool pc_is_low_ram(void);
 void pc_static_kobj_release(struct kobject *kobj);
 
 #ifdef CONFIG_PULSECORE_THERMFLOW

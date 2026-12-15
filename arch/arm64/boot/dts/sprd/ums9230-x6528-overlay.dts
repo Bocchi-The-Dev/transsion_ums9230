@@ -120,6 +120,14 @@
 		reg = <0x0 0xb7200000 0x0 0x8000>;
 		no-map;
 	};
+
+	/delete-node/ widevine@e4c00000;
+
+	widevine_x6528: widevine@df400000 {
+		compatible = "shared-dma-pool";
+		reg = <0x0 0xdf400000 0x0 0x10400000>;
+		reusable;
+	};
 };
 
 &sdio0 {
@@ -222,7 +230,7 @@
 	#size-cells = <0>;
 
 	omnivision_tcm@0 {
-		compatible = "omnivision_tcm-modules";
+		compatible = "omnivision_tcm-modules", "novatek,NVT-ts-spi", "focaltech,fts-modules";
 		reg = <0>;
 		spi-max-frequency = <9600000>;
 		panel = <&lcd_td4160_txd_mipi_hdp
@@ -242,6 +250,15 @@
 		omnivision,block-delay-us = <0>;
 		omnivision,ubl-max-freq = <8000000>;
 		omnivision,ubl-byte-delay-us = <20>;
+
+		novatek,irq-gpio = <&eic_async 16 0>;
+		novatek,reset-gpio = <&ap_gpio 145 GPIO_ACTIVE_HIGH>;
+		novatek,resolution = <720 1612>;
+
+		focaltech,irq-gpio = <&eic_async 16 0>;
+		focaltech,reset-gpio = <&ap_gpio 145 GPIO_ACTIVE_HIGH>;
+		focaltech,display-coords = <0 0 720 1612>;
+		focaltech,max-touch-number = <10>;
 		status = "okay";
 	};
 };

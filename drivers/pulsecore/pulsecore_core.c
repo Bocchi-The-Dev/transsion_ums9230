@@ -27,6 +27,12 @@ struct kobject *pc_root_kobj;
 static atomic_t pc_state_enabled = ATOMIC_INIT(0);
 static atomic_t pc_state_profile = ATOMIC_INIT(PC_PROFILE_BALANCED);
 static atomic_t pc_state_prof_gen = ATOMIC_INIT(1);
+static bool pc_low_ram_flag __read_mostly;
+
+bool pc_is_low_ram(void)
+{
+	return pc_low_ram_flag;
+}
 
 /* Hardware Bypass Charging (Charge Separation) state */
 static DEFINE_MUTEX(pc_bypass_lock);
@@ -623,7 +629,10 @@ ATTRIBUTE_GROUPS(pc_root);
 
 static int __init pulsecore_core_init(void)
 {
+	unsigned long ram_mb = ((u64)pc_totalram_pages() << (PAGE_SHIFT - 10)) >> 10;
 	int ret;
+
+	pc_low_ram_flag = (ram_mb <= 3200UL);
 
 	pc_root_kobj = kobject_create_and_add(PC_ROOT_NAME, kernel_kobj);
 	if (!pc_root_kobj)
@@ -667,8 +676,9 @@ static int __init pulsecore_core_init(void)
 	smp_wmb();
 	atomic_set(&pc_state_enabled, 1);
 
-	pr_info("PulseCore %s loaded (7 subsystems + PulseGov/PulseGPU), profile=%s\n",
-		PULSECORE_VERSION, pulsecore_profile_name(pulsecore_profile()));
+	pr_info("PulseCore %s loaded (7 subsystems + PulseGov/PulseGPU), profile=%s ram_mb=%lu low_ram=%d\n",
+		PULSECORE_VERSION, pulsecore_profile_name(pulsecore_profile()),
+		ram_mb, pc_low_ram_flag ? 1 : 0);
 	return 0;
 
 err_pg:

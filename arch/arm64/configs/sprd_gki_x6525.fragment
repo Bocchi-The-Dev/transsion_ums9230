@@ -391,7 +391,7 @@ CONFIG_KSU_TRACEPOINT_HOOK=y
 # CONFIG_KSU_SUSFS is not set
 # CONFIG_KSU_DEBUG is not set
 
-# PulseCore v1.3.1 (Full 7/7 Subsystems: Batch 1 + Batch 2 + Batch 3 Full LAVD/BORE/BinderPulse)
+# PulseCore v1.4.0 (Full 7/7 Subsystems: Batch 1 + Batch 2 + Batch 3 Full LAVD/BORE/BinderPulse + v1.4 Low-RAM Stability & I/O-Aware ZRAM)
 CONFIG_SCHED_BORE=y
 CONFIG_PSI=y
 CONFIG_PULSECORE=y
@@ -457,3 +457,9 @@ CONFIG_CRYPTO_POLY1305_NEON=y
 # Batch 7: Android 15/6.6 RCU_LAZY idle power saver & UMS9230 ARMv8.2-A (A75+A55) tuning
 # CONFIG_RCU_LAZY_DEFAULT_OFF is not set
 CONFIG_ARM64_UMS9230_TUNE=y
+
+# PulseCore v1.4.0 lean D-state diagnostics & Hot 40i NFC (X6528B PN557) parity
+CONFIG_DETECT_HUNG_TASK=y
+CONFIG_DEFAULT_HUNG_TASK_TIMEOUT=30
+# CONFIG_BOOTPARAM_HUNG_TASK_PANIC is not set
+CONFIG_NXP_NFC_I2C=m

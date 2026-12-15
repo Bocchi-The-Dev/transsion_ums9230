@@ -223,7 +223,7 @@
 	#size-cells = <0>;
 
 	omnivision_tcm@0 {
-		compatible = "omnivision_tcm-modules";
+		compatible = "omnivision_tcm-modules", "focaltech,fts-modules";
 		reg = <0>;
 		spi-max-frequency = <9600000>;
 		panel = <&lcd_td4160_hx_mipi_hdp_x6525
@@ -242,6 +242,11 @@
 		omnivision,block-delay-us = <0>;
 		omnivision,ubl-max-freq = <8000000>;
 		omnivision,ubl-byte-delay-us = <20>;
+
+		focaltech,irq-gpio = <&eic_async 16 0>;
+		focaltech,reset-gpio = <&ap_gpio 145 GPIO_ACTIVE_HIGH>;
+		focaltech,display-coords = <0 0 720 1612>;
+		focaltech,max-touch-number = <10>;
 		status = "okay";
 	};
 };
