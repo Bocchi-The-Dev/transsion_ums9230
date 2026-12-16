@@ -859,6 +859,9 @@ static void adios_request_merged(struct request_queue *q, struct request *req,
 	bool dl_idx = adios_optype_not_read(req);
 	struct adios_data *ad = q->elevator->elevator_data;
 
+	if (unlikely(!get_rq_data(req)))
+		return;
+
 	// Reposition request in the deadline-sorted tree
 	del_from_dl_tree(ad, dl_idx, req);
 	add_to_dl_tree(ad, dl_idx, req);
@@ -916,12 +919,14 @@ static void insert_to_prio_queue(struct adios_data *ad,
 		struct request *rq, bool pq_idx) {
 	struct adios_rq_data *rd = get_rq_data(rq);
 
-	/* We're sure that rd->managed == true */
-	union adios_in_flight_rqs ifr = {
-		.count          = 1,
-		.total_pred_lat = rd->pred_lat,
-	};
-	atomic64_add(ifr.scalar, &ad->in_flight_rqs.atomic);
+	if (likely(rd)) {
+		/* We're sure that rd->managed == true */
+		union adios_in_flight_rqs ifr = {
+			.count          = 1,
+			.total_pred_lat = rd->pred_lat,
+		};
+		atomic64_add(ifr.scalar, &ad->in_flight_rqs.atomic);
+	}
 
 	{
 		unsigned long flags;
@@ -943,6 +948,11 @@ static void insert_request_post_stability(struct blk_mq_hw_ctx *hctx,
 	struct adios_data *ad = q->elevator->elevator_data;
 	struct adios_rq_data *rd = get_rq_data(rq);
 	u8 optype = adios_optype(rq);
+
+	if (unlikely(!rd)) {
+		insert_to_prio_queue(ad, rq, 0);
+		return;
+	}
 
 	rd->managed = true;
 	rd->block_size = blk_rq_bytes(rq);
@@ -971,6 +981,11 @@ static void insert_request_pre_stability(struct blk_mq_hw_ctx *hctx,
 	bool stable = false;
 
 	(void)free;
+
+	if (unlikely(!rd)) {
+		insert_to_prio_queue(ad, rq, pq_idx);
+		return;
+	}
 
 	rd->managed = true;
 	rd->block_size = blk_rq_bytes(rq);

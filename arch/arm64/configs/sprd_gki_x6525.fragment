@@ -408,20 +408,22 @@ CONFIG_CPU_FREQ_GOV_PULSEGOV=y
 CONFIG_CPU_FREQ_DEFAULT_GOV_PULSEGOV=y
 CONFIG_DEVFREQ_GOV_PULSEGPU=y
 
-# Helix Tweaked 5.15 native upgrades (Batch 1: MM, Timer, I/O Writeback Throttling)
+# Helix Tweaked 5.15 native upgrades (Batch 1: MM, Timer)
+# BLK_WBT/BLK_WBT_MQ disabled: hardcoded 2ms NVMe latency cliff chokes half-duplex eMMC
+# writeback to depth=1 (76-87% PSI I/O stalls on 3GB RAM); IOFlow WriteFlow paces dirty writes safely.
 CONFIG_LRU_GEN_ENABLED=y
 # CONFIG_INIT_ON_ALLOC_DEFAULT_ON is not set
 # CONFIG_HZ_250 is not set
 CONFIG_HZ_300=y
-CONFIG_BLK_WBT=y
-CONFIG_BLK_WBT_MQ=y
+# CONFIG_BLK_WBT is not set
+# CONFIG_BLK_WBT_MQ is not set
 
-# Batch 4: ADIOS v3.3.0 (eMMC default), BBRv3 default, LZ4KD ZRAM, hot-path debug cuts
+# Batch 4: mq-deadline eMMC default (ADIOS v3.3.0 kept opt-in), BBRv3 default, LZ4KD ZRAM, hot-path debug cuts
 CONFIG_MQ_IOSCHED_ADIOS=y
-# CONFIG_DEFAULT_MQ_IOSCHED_DEADLINE is not set
+CONFIG_DEFAULT_MQ_IOSCHED_DEADLINE=y
 # CONFIG_DEFAULT_MQ_IOSCHED_KYBER is not set
-CONFIG_DEFAULT_MQ_IOSCHED_ADIOS=y
-CONFIG_DEFAULT_IOSCHED="adios"
+# CONFIG_DEFAULT_MQ_IOSCHED_ADIOS is not set
+CONFIG_DEFAULT_IOSCHED="mq-deadline"
 CONFIG_TCP_CONG_ADVANCED=y
 CONFIG_TCP_CONG_CUBIC=y
 CONFIG_TCP_CONG_BBR=y
