@@ -97,8 +97,9 @@ static int pg_evaluate_locked_free(void)
 	int therm_pen = (int)(((PC_FP_ONE - min(headroom, PC_FP_ONE)) * 50U) >> 10);
 	int pres_weight = pc_is_low_ram() ? 35 : 25;
 	int pres_pen = (int)((clamp(pressure, 0, (int)PC_FP_ONE) * pres_weight) >> 10);
-	int io_pen = (int)((clamp(io_pres, 0, (int)PC_FP_ONE) * 25) >> 10);
 	int oom_pen = pg_oom_penalty_now();
+	int io_weight = (oom_pen == 0 && headroom >= 384U) ? 20 : 25;
+	int io_pen = (int)((clamp(io_pres, 0, (int)PC_FP_ONE) * io_weight) >> 10);
 	int score = clamp(100 - therm_pen - pres_pen - io_pen - oom_pen, 0, 100);
 	int prev = atomic_read(&pg_state);
 	int next = prev;
@@ -110,7 +111,7 @@ static int pg_evaluate_locked_free(void)
 	if (score < deg_th) {
 		next = PG_STATE_DEGRADED;
 	} else if (prev == PG_STATE_DEGRADED) {
-		if (score >= deg_th + 10)
+		if (score >= deg_th + 6)
 			next = (score < grd_th) ? PG_STATE_GUARDED : PG_STATE_NORMAL;
 	} else if (score < grd_th) {
 		next = PG_STATE_GUARDED;
@@ -129,8 +130,8 @@ static int pg_evaluate_locked_free(void)
 	if (next != prev && atomic_cmpxchg(&pg_state, prev, next) == prev) {
 		if (next == PG_STATE_DEGRADED) {
 			atomic_inc(&pg_guard_trips);
-			pr_warn_ratelimited("degraded (health=%d headroom=%u pressure=%d oom=%d), shedding boosts\n",
-					    score, headroom, pressure,
+			pr_warn_ratelimited("degraded (health=%d headroom=%u pressure=%d io_pressure=%d oom=%d), shedding boosts\n",
+					    score, headroom, pressure, io_pres,
 					    atomic_read(&pg_oom_recent));
 		} else if (prev == PG_STATE_DEGRADED) {
 			pr_info_ratelimited("recovered to %s (health=%d)\n",
@@ -150,7 +151,7 @@ unsigned int pulsecore_guard_boost_scale(void)
 
 	st = pg_evaluate_locked_free();
 	if (st == PG_STATE_DEGRADED)
-		return 0;
+		return atomic_read(&pg_oom_recent) > 0 ? 0 : (PC_FP_ONE / 4);
 	if (st == PG_STATE_GUARDED)
 		return PC_FP_ONE / 2;
 	return PC_FP_ONE;

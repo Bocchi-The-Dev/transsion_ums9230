@@ -195,7 +195,7 @@ jobs:
         if: ${{ success() && inputs.dtbo_only != true }}
         uses: actions/upload-artifact@v4
         with:
-          name: PulseCore-X6525-5.15-AK3-${{ github.run_number }}
+          name: PulseCore-UMS9230-5.15-AK3-${{ github.run_number }}
           path: dist/anykernel3/
           retention-days: 14
 

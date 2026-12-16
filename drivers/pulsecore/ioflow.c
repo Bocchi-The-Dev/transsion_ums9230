@@ -101,8 +101,8 @@ unsigned long pulsecore_ioflow_adjust_ra(struct task_struct *task,
 		unsigned int pct = READ_ONCE(fg_ra_boost_pct);
 		unsigned long ceil = READ_ONCE(max_ra_pages);
 
-		if (pc_is_low_ram() && ceil > 64UL)
-			ceil = 64UL;
+		if (pc_is_low_ram() && ceil > 32UL)
+			ceil = 32UL;
 
 		if (io_pages && io_pages < ceil)
 			ceil = io_pages;
@@ -120,6 +120,16 @@ unsigned long pulsecore_ioflow_adjust_ra(struct task_struct *task,
 			}
 		}
 		return max_pages;
+	}
+
+	if (is_fg && pc_is_low_ram() &&
+	    pulsecore_memsched_io_pressure() >= 384 && max_pages > 8UL) {
+		unsigned long trimmed = max_pages >> 1;
+
+		if (trimmed < 8UL)
+			trimmed = 8UL;
+		raw_cpu_inc(io_stat_bg_trimmed);
+		return trimmed;
 	}
 
 	if (is_bg && (pulsecore_framepulse_boost_active() ||

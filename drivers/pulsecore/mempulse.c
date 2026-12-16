@@ -244,13 +244,13 @@ int pulsecore_mempulse_effective_swappiness(int base)
 	io_pres = pulsecore_memsched_io_pressure();
 
 	if (pc_is_low_ram()) {
-		if (sw < 100)
-			sw = 100;
+		if (sw < 110)
+			sw = 110;
 		if (io_pres >= 384)
 			sw += 40;
 		else if (io_pres >= 192)
-			sw += 20;
-		return clamp(sw, 100, 160);
+			sw += 25;
+		return clamp(sw, 110, 175);
 	}
 
 	if (io_pres >= 256) {
@@ -380,6 +380,7 @@ unsigned int pulsecore_mempulse_swap_cluster(struct task_struct *task,
 	if (is_bg && base_cluster > 0 &&
 	    (pulsecore_framepulse_boost_active() ||
 	     pulsecore_memsched_pressure() >= 128 ||
+	     (pc_is_low_ram() && pulsecore_memsched_io_pressure() >= 192) ||
 	     pulsecore_profile() == PC_PROFILE_BATTERY)) {
 		raw_cpu_inc(mp_swap_bg_clamped);
 		return 0;
@@ -406,7 +407,8 @@ unsigned long long pulsecore_mempulse_scale_slab_scan(unsigned long long delta,
 	if (pulsecore_guard_boost_scale() < PC_FP_ONE)
 		return delta;
 
-	if (pc_is_low_ram() && pulsecore_memsched_pressure() >= 256)
+	if (pc_is_low_ram() && (pulsecore_memsched_pressure() >= 128 ||
+				pulsecore_memsched_io_pressure() >= 192))
 		return delta;
 
 	if (pulsecore_framepulse_boost_active() ||

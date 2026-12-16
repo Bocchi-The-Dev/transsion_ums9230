@@ -304,13 +304,13 @@ KREL="$(python3 -c 'import re,sys; d=open(sys.argv[1],"rb").read(); m=re.search(
 # Generate anykernel.sh
 cat > "$PKGROOT/anykernel.sh" <<AK3EOF
 ### AnyKernel3 Ramdisk Mod Script
-## Infinix Smart 8 (X6525 / UMS9230) — PulseCore Linux 5.15.178 GKI
+## UMS9230 Multi-Device (Infinix Smart 8 X6525 / Hot 40i X6528 & X6528B) — PulseCore v1.4.1 Linux 5.15.178 GKI
 ## Flashes ACTIVE SLOT ONLY (boot, vendor_boot, dtbo, vendor_dlkm).
 ## Preserves: ROM's native boot ramdisk (A13/A14/A15/A16), OrangeFox/TWRP recovery,
 ##            inactive slot (e.g. slot _a EDK2), and vbmeta (AVBf footers stamped!).
 
 properties() { '
-kernel.string=PulseCore 5.15.178 GKI (${SHORT_SHA} r${RUN_NUMBER}) — Infinix Smart 8 (X6525)
+kernel.string=PulseCore v1.4.1 5.15.178 GKI (${SHORT_SHA} r${RUN_NUMBER}) — UMS9230 (X6525 / X6528 / X6528B)
 do.devicecheck=0
 do.modules=0
 do.systemless=0
@@ -318,8 +318,9 @@ do.cleanup=1
 do.cleanuponabort=0
 device.name1=X6525
 device.name2=Infinix-X6525
-device.name3=infinix_X6525
-device.name4=ums9230
+device.name3=X6528
+device.name4=X6528B
+device.name5=ums9230
 supported.versions=13 - 17
 supported.patchlevels=
 '; }
@@ -336,7 +337,8 @@ chmod 755 "\$BIN/ak3_avbfooter" 2>/dev/null || true
 
 ui_print " ";
 ui_print "==============================================";
-ui_print " PulseCore 5.15 GKI (${KREL})";
+ui_print " PulseCore v1.4.1 5.15 GKI (${KREL})";
+ui_print " UMS9230 Multi-Device: X6525 / X6528 / X6528B";
 ui_print " Target active slot: \${SLOT:-single}";
 ui_print " Inactive slot & vbmeta will NOT be touched!";
 ui_print "==============================================";
@@ -664,7 +666,7 @@ chmod 755 "$PKGROOT/anykernel.sh"
 
 # 5. Create flashable zip
 echo "=== [AK3 5/5] Creating flashable AnyKernel3 zip ==="
-ZIP_NAME="PulseCore-X6525-5.15-${SHORT_SHA}-r${RUN_NUMBER}-AK3.zip"
+ZIP_NAME="PulseCore-UMS9230-5.15-${SHORT_SHA}-r${RUN_NUMBER}-AK3.zip"
 ZIP_OUT="$DIST_DIR/anykernel3/$ZIP_NAME"
 if command -v zip >/dev/null 2>&1; then
   (cd "$PKGROOT" && zip -r9 -q "$ZIP_OUT" .)
