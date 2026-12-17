@@ -479,3 +479,7 @@ CONFIG_CHARGER_BQ2560X=m
 CONFIG_CHARGER_ETA6937=m
 CONFIG_TOUCHSCREEN_CHIPONE_ICNL9916=m
 CONFIG_FINGERPRINT_CHIPONE_FP=m
+
+# Disable Oplus/ColorOS Phoenix boot-completion watchdog (panics with ERROR_HANG_OPLUS
+# at ~614s on non-Oplus user-build ROMs that never write ANDROID_BOOT_COMPLETED to /proc/phoenix)
+# CONFIG_OPLUS_FEATURE_PHOENIX is not set

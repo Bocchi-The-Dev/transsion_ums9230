@@ -2451,8 +2451,9 @@ vb_seeds = [
     "sprd_tcpm", "sc27xx_typec", "sc27xx_pd", "musb_hdrc", "musb_sprd",
     "sprd-dma", "unisoc-iommu", "ion_ipc_trusty", "sprd-dmabuf", "cma_heap", "system_heap",
     "apsys-dvfs", "sprd-gsp", "sprd-drm",
-    "omnivision_tcm-modules", "novatek_nt36528_spi_ts", "focaltech_touch-modules",
-    "sprd_battery_info", "sc27xx_fuel_gauge", "aw32257_charger", "sc76930_charger", "sprd-charger-manager",
+    "omnivision_tcm-modules", "novatek_nt36528_spi_ts", "focaltech_touch-modules", "chipone_icnl9916",
+    "sprd_battery_info", "sc27xx_fuel_gauge", "aw32257_charger", "sc76930_charger",
+    "bq2560x-charger", "eta6937-charger", "sc27xx_fast_charger", "sprd-charger-manager",
     "zsmalloc", "zram",
 ]
 
@@ -2678,9 +2679,9 @@ for path, exp_cnt, check_entries in [
 assert not os.path.exists(f"{all_dir}/wcn_bsp.ko"), "Duplicate wcn_bsp.ko still present!"
 
 # 4. Verify critical boot modules are in vendor_boot and vendor_dlkm parity modules exist
-for req in ("sprd-pmic-spi.ko", "sc2730-regulator.ko", "sdhci-sprd.ko", "ufs_sprd.ko", "aw32257_charger.ko", "sc76930_charger.ko", "sysdump.ko", "sprd_usbpinmux.ko", "extcon-usb-gpio.ko", "sprd_power_manager.ko", "sprd-drm.ko", "unisoc_mm_reclaim.ko", "musb_sprd.ko", "omnivision_tcm-modules.ko", "novatek_nt36528_spi_ts.ko", "focaltech_touch-modules.ko"):
+for req in ("sprd-pmic-spi.ko", "sc2730-regulator.ko", "sdhci-sprd.ko", "ufs_sprd.ko", "aw32257_charger.ko", "sc76930_charger.ko", "bq2560x-charger.ko", "eta6937-charger.ko", "sc27xx_fast_charger.ko", "sysdump.ko", "sprd_usbpinmux.ko", "extcon-usb-gpio.ko", "sprd_power_manager.ko", "sprd-drm.ko", "unisoc_mm_reclaim.ko", "musb_sprd.ko", "omnivision_tcm-modules.ko", "novatek_nt36528_spi_ts.ko", "focaltech_touch-modules.ko", "chipone_icnl9916.ko"):
     assert req in vb_set, f"CRITICAL: {req} missing from vendor_boot!"
-for req in ("goodix_fp.ko", "mali_kbase.ko", "vpu.ko", "sprd_camera.ko", "flash_ic_ocp81375.ko", "flash_ic_aw36515.ko", "snd-soc-sipa.ko", "snd-soc-sprd-card.ko", "snd-soc-sprd-vbc-v4.ko", "snd-soc-sprd-codec-sc2730.ko", "nfc_i2c.ko", "bq2560x-charger.ko", "eta6937-charger.ko", "sc27xx_fast_charger.ko", "chipone_icnl9916.ko", "chipone_fp.ko"):
+for req in ("goodix_fp.ko", "mali_kbase.ko", "vpu.ko", "sprd_camera.ko", "flash_ic_ocp81375.ko", "flash_ic_aw36515.ko", "snd-soc-sipa.ko", "snd-soc-sprd-card.ko", "snd-soc-sprd-vbc-v4.ko", "snd-soc-sprd-codec-sc2730.ko", "nfc_i2c.ko", "chipone_fp.ko"):
     assert req in vd_set, f"CRITICAL: {req} missing from vendor_dlkm!"
 hdst_ko = open(f"{vd_dir}/snd-soc-sprd-codec-sc2730.ko", "rb").read()
 assert b"no mdet -> 3pole fallback" in hdst_ko, \

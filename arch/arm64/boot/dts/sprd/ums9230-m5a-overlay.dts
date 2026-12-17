@@ -142,6 +142,10 @@
 		reg = <0x0 0x80003000 0x0 0x00002000>;
 	};
 
+	audiodsp-mem@88f00000 {
+		reg = <0x0 0x89000000 0x0 0x00600000>;
+	};
+
 	logobuffer@9e000000 {
 		reg = <0x0 0x9e000000 0x0 0x00ab0000>;
 	};
@@ -163,6 +167,11 @@
 
 &sdio0 {
 	cd-gpios = <&eic_sync 35 GPIO_ACTIVE_HIGH>;
+};
+
+&sdio3 {
+	sprd,phy-delay-mmc-ddr52 = <0x3e 0x6a 0x48 0x48>;
+	/delete-property/ supports-swcq;
 };
 
 &hsphy {
