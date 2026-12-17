@@ -1956,15 +1956,13 @@ int cts_suspend_device(struct cts_device *cts_dev)
 
     buf = gesture ? 3 : 2;
     ret = cts_tcs_set_pwr_mode(cts_dev, buf);
-    if (ret) {
-        cts_err("Suspend device failed %d", ret);
-        return ret;
-    }
+    if (ret)
+        cts_warn("Suspend device cmd returned %d (TDDI may already be powered off)", ret);
 
     cts_info("Device suspended ...");
     cts_dev->rtdata.suspended = true;
 
-    return 0;
+    return ret;
 }
 
 int cts_resume_device(struct cts_device *cts_dev)
@@ -2014,7 +2012,7 @@ int cts_resume_device(struct cts_device *cts_dev)
         } else {
             cts_err("Request default firmware failed %d, "
                 "please update manually!!", ret);
-
+            ret = -ENODEV;
             goto err_set_program_mode;
         }
     } else {
@@ -3227,10 +3225,19 @@ void cts_firmware_upgrade_work(struct work_struct *work)
     firmware = cts_request_firmware(cts_dev, cts_dev->hwdata->hwid,
             CTS_DEV_FWID_ANY, cts_dev->fwdata.version);
     if (firmware == NULL) {
-        cts_warn("Request firmware failed");
-        /* With flash, do not update. */
-        cts_set_program_addr(cts_dev);
-        cts_enter_normal_mode(cts_dev);
+        cts_warn("Request firmware failed, keeping chip flash firmware");
+        if (!cts_is_device_program_mode(cts_dev) &&
+            cts_plat_is_normal_mode(cts_dev->pdata)) {
+            ret = cts_init_fwdata(cts_dev);
+            if (ret)
+                cts_warn("Init fwdata in normal mode returned %d", ret);
+            ret = 0;
+        } else {
+            cts_set_program_addr(cts_dev);
+            ret = cts_enter_normal_mode(cts_dev);
+            if (ret)
+                cts_err("Enter normal mode without FS firmware failed %d", ret);
+        }
         goto end;
     }
 

@@ -12,6 +12,7 @@
 #include <linux/jiffies.h>
 #include <linux/kobject.h>
 #include <linux/mutex.h>
+#include <linux/notifier.h>
 #include <linux/of.h>
 #include <linux/ratelimit.h>
 #include <linux/slab.h>
@@ -37,6 +38,7 @@ static bool pc_low_ram_flag __read_mostly;
 
 /* SleepPulse display power state (1 = screen on, 0 = screen off). */
 static atomic_t pc_screen_on = ATOMIC_INIT(1);
+static ATOMIC_NOTIFIER_HEAD(pc_screen_notifier_list);
 
 /* GamePulse automatic non-destructive gaming overlay state. */
 static atomic_t pc_auto_game_mode = ATOMIC_INIT(1);
@@ -459,8 +461,26 @@ void pulsecore_set_screen_state(bool on)
 
 	pulsecore_framepulse_on_screen_state(on);
 	pulsecore_thermflow_on_screen_state(on);
+	atomic_notifier_call_chain(&pc_screen_notifier_list,
+				   on ? 1UL : 0UL, NULL);
 }
 EXPORT_SYMBOL_GPL(pulsecore_set_screen_state);
+
+int pulsecore_register_screen_notifier(struct notifier_block *nb)
+{
+	if (!nb)
+		return -EINVAL;
+	return atomic_notifier_chain_register(&pc_screen_notifier_list, nb);
+}
+EXPORT_SYMBOL_GPL(pulsecore_register_screen_notifier);
+
+int pulsecore_unregister_screen_notifier(struct notifier_block *nb)
+{
+	if (!nb)
+		return -EINVAL;
+	return atomic_notifier_chain_unregister(&pc_screen_notifier_list, nb);
+}
+EXPORT_SYMBOL_GPL(pulsecore_unregister_screen_notifier);
 
 bool pulsecore_game_is_active(void)
 {

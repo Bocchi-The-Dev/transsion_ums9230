@@ -28,6 +28,9 @@
 #include <linux/regulator/consumer.h>
 #include <linux/slab.h>
 #include <linux/uaccess.h>
+#if !defined(CONFIG_FB) && defined(CONFIG_PULSECORE)
+#include <linux/pulsecore.h>
+#endif
 
 #include "fpsensor_spi.h"
 
@@ -611,6 +614,11 @@ static long fpsensor_ioctl(struct file *filp, unsigned int cmd, unsigned long ar
 			fb_unregister_client(&fpsensor_dev->notifier);
 			fpsensor_dev->fb_registered = false;
 		}
+#elif defined(CONFIG_PULSECORE)
+		if (fpsensor_dev->fb_registered) {
+			pulsecore_unregister_screen_notifier(&fpsensor_dev->notifier);
+			fpsensor_dev->fb_registered = false;
+		}
 #endif
 		if (fpsensor_dev->ttw_wl) {
 			wakeup_source_unregister(fpsensor_dev->ttw_wl);
@@ -864,6 +872,24 @@ static int fpsensor_fb_notifier_callback(struct notifier_block *self,
 
 	return 0;
 }
+#elif defined(CONFIG_PULSECORE)
+static int fpsensor_screen_notifier_callback(struct notifier_block *self,
+					     unsigned long event, void *data)
+{
+	fpsensor_data_t *fpsensor_dev = container_of(self, fpsensor_data_t, notifier);
+
+	if (event) {
+		fpsensor_dev->fb_status = 1;
+		if (fpsensor_dev->enable_report_blankon) {
+			fpsensor_dev->RcvIRQ = 2;
+			wake_up_interruptible(&fpsensor_dev->wq_irq_return);
+		}
+	} else {
+		fpsensor_dev->fb_status = 0;
+	}
+
+	return NOTIFY_OK;
+}
 #endif
 
 static int fpsensor_probe(struct platform_device *pdev)
@@ -904,6 +930,10 @@ static int fpsensor_probe(struct platform_device *pdev)
 	fpsensor_dev->notifier.notifier_call = fpsensor_fb_notifier_callback;
 	if (fb_register_client(&fpsensor_dev->notifier) == 0)
 		fpsensor_dev->fb_registered = true;
+#elif defined(CONFIG_PULSECORE)
+	fpsensor_dev->notifier.notifier_call = fpsensor_screen_notifier_callback;
+	if (pulsecore_register_screen_notifier(&fpsensor_dev->notifier) == 0)
+		fpsensor_dev->fb_registered = true;
 #endif
 
 	fpsensor_info("finished, driver version: %s\n", FPSENSOR_SPI_VERSION);
@@ -929,6 +959,11 @@ static int fpsensor_remove(struct platform_device *pdev)
 #ifdef CONFIG_FB
 		if (fpsensor_dev->fb_registered) {
 			fb_unregister_client(&fpsensor_dev->notifier);
+			fpsensor_dev->fb_registered = false;
+		}
+#elif defined(CONFIG_PULSECORE)
+		if (fpsensor_dev->fb_registered) {
+			pulsecore_unregister_screen_notifier(&fpsensor_dev->notifier);
 			fpsensor_dev->fb_registered = false;
 		}
 #endif

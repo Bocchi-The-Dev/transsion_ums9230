@@ -2644,6 +2644,7 @@ for ovl_name, exp_hw in [
     assert not missing_fx, f"{ovl_name} __fixups__ missing in base DTB: {missing_fx}"
     if "m5a" in ovl_name:
         assert b"sprd,ums9230-1h10" in ovl_raw, f"Raw {ovl_name} missing sprd,ums9230-1h10!"
+        assert b"ums9230 1h10 1000" in ovl_raw, f"Raw {ovl_name} missing sprd,sc-id 'ums9230 1h10 1000'!"
     if shutil.which("fdtoverlay"):
         merged_dtb = f"{out_dir}/merged_{ovl_name}.dtb"
         subprocess.run(["fdtoverlay", "-i", f"{dist}/dtb/ums9230-base.dtb", "-o", merged_dtb, ovl_path], check=True)

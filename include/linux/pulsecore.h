@@ -23,6 +23,7 @@
 #define PULSECORE_VERSION	"1.5.0"
 
 struct task_struct;
+struct notifier_block;
 struct power_supply;
 union power_supply_propval;
 
@@ -80,6 +81,8 @@ unsigned int pulsecore_profile_gen(void);
 /* SleepPulse display power state & GamePulse auto-gaming overlay */
 bool pulsecore_screen_is_on(void);
 void pulsecore_set_screen_state(bool on);
+int pulsecore_register_screen_notifier(struct notifier_block *nb);
+int pulsecore_unregister_screen_notifier(struct notifier_block *nb);
 bool pulsecore_game_is_active(void);
 void pulsecore_game_note_sample(unsigned int gpu_load_pct,
 				unsigned int feas_pressure,
@@ -138,6 +141,14 @@ static inline void pulsecore_get_gpu_params(struct pulsecore_gpu_params *out)
 static inline unsigned int pulsecore_profile_gen(void) { return 0; }
 static inline bool pulsecore_screen_is_on(void) { return true; }
 static inline void pulsecore_set_screen_state(bool on) { }
+static inline int pulsecore_register_screen_notifier(struct notifier_block *nb)
+{
+	return 0;
+}
+static inline int pulsecore_unregister_screen_notifier(struct notifier_block *nb)
+{
+	return 0;
+}
 static inline bool pulsecore_game_is_active(void) { return false; }
 static inline void pulsecore_game_note_sample(unsigned int gpu_load_pct,
 					      unsigned int feas_pressure,

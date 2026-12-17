@@ -12,8 +12,12 @@
 #include "cts_charger_detect.h"
 #include "cts_earjack_detect.h"
 #include "cts_oem.h"
+#ifdef CONFIG_PULSECORE
+#include <linux/pulsecore.h>
+#endif
 
 static void cts_resume_work_func(struct work_struct *work);
+static void cts_suspend_work_func(struct work_struct *work);
 bool cts_show_debug_log;
 
 /* FreeYond M5A ICNL9916 panel whitelist */
@@ -154,8 +158,42 @@ static void cts_resume_work_func(struct work_struct *work)
 	struct chipone_ts_data *cts_data =
 		container_of(work, struct chipone_ts_data, ts_resume_work);
 	cts_info("%s", __func__);
+	if (!cts_data->cts_dev.rtdata.suspended &&
+	    cts_is_device_enabled(&cts_data->cts_dev))
+		return;
+	/* Wait for ICNL9916 TDDI flash MCU boot after panel power-on reset */
+	msleep(50);
 	cts_resume(cts_data);
 }
+
+static void cts_suspend_work_func(struct work_struct *work)
+{
+	struct chipone_ts_data *cts_data =
+		container_of(work, struct chipone_ts_data, ts_suspend_work);
+	cts_info("%s", __func__);
+	if (cts_data->cts_dev.rtdata.suspended)
+		return;
+	cts_suspend(cts_data);
+}
+
+#if !defined(CONFIG_CTS_PM_FB_NOTIFIER) && defined(CONFIG_PULSECORE)
+static int cts_screen_notifier_callback(struct notifier_block *nb,
+					unsigned long action, void *data)
+{
+	struct chipone_ts_data *cts_data =
+		container_of(nb, struct chipone_ts_data, screen_notifier);
+
+	if (!cts_data || !cts_data->workqueue)
+		return NOTIFY_DONE;
+
+	if (action)
+		queue_work(cts_data->workqueue, &cts_data->ts_resume_work);
+	else
+		queue_work(cts_data->workqueue, &cts_data->ts_suspend_work);
+
+	return NOTIFY_OK;
+}
+#endif
 
 #ifdef CONFIG_CTS_PM_FB_NOTIFIER
 static int fb_notifier_callback(struct notifier_block *nb,
@@ -385,6 +423,17 @@ static int cts_driver_probe(struct spi_device *client)
 #endif
 
 	INIT_WORK(&cts_data->ts_resume_work, cts_resume_work_func);
+	INIT_WORK(&cts_data->ts_suspend_work, cts_suspend_work_func);
+
+#if !defined(CONFIG_CTS_PM_FB_NOTIFIER) && defined(CONFIG_PULSECORE)
+	cts_data->screen_notifier.notifier_call = cts_screen_notifier_callback;
+	if (pulsecore_register_screen_notifier(&cts_data->screen_notifier) == 0) {
+		cts_data->screen_notifier_registered = true;
+		cts_info("Registered PulseCore DRM screen-state notifier");
+	} else {
+		cts_warn("Failed to register PulseCore DRM screen-state notifier");
+	}
+#endif
 
 	/* Optional FS firmware check; falls back cleanly to chip flash firmware */
 	INIT_DELAYED_WORK(&cts_data->fw_upgrade_work, cts_firmware_upgrade_work);
@@ -475,7 +524,14 @@ static int cts_driver_remove(struct spi_device *client)
 	cts_data = (struct chipone_ts_data *)spi_get_drvdata(client);
 #endif
 	if (cts_data) {
+#if !defined(CONFIG_CTS_PM_FB_NOTIFIER) && defined(CONFIG_PULSECORE)
+		if (cts_data->screen_notifier_registered) {
+			pulsecore_unregister_screen_notifier(&cts_data->screen_notifier);
+			cts_data->screen_notifier_registered = false;
+		}
+#endif
 		cancel_delayed_work_sync(&cts_data->fw_upgrade_work);
+		cancel_work_sync(&cts_data->ts_suspend_work);
 		cancel_work_sync(&cts_data->ts_resume_work);
 
 		ret = cts_stop_device(&cts_data->cts_dev);
@@ -736,7 +792,8 @@ static int cts_pm_suspend(struct device *dev)
 	cts_dev->rtdata.pm_suspend = true;
 	reinit_completion(&cts_dev->rtdata.pm_completion);
 #ifndef CONFIG_CTS_PM_FB_NOTIFIER
-	cts_suspend(cts_data);
+	if (!cts_data->screen_notifier_registered && !cts_dev->rtdata.suspended)
+		cts_suspend(cts_data);
 #endif
 	return 0;
 }
@@ -754,7 +811,8 @@ static int cts_pm_resume(struct device *dev)
 	cts_dev->rtdata.pm_suspend = false;
 	complete(&cts_dev->rtdata.pm_completion);
 #ifndef CONFIG_CTS_PM_FB_NOTIFIER
-	queue_work(cts_data->workqueue, &cts_data->ts_resume_work);
+	if (!cts_data->screen_notifier_registered && cts_dev->rtdata.suspended)
+		queue_work(cts_data->workqueue, &cts_data->ts_resume_work);
 #endif
 	return 0;
 }
