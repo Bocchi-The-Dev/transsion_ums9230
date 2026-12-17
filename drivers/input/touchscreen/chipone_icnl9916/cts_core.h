@@ -433,26 +433,7 @@ struct chipone_ts_data {
 extern int tp_gesture;
 extern int touch_black_test;
 
-static inline u32 get_unaligned_le24(const void *p)
-{
-    const u8 *puc = (const u8 *)p;
-    return (puc[0] | (puc[1] << 8) | (puc[2] << 16));
-}
-
-static inline u32 get_unaligned_be24(const void *p)
-{
-    const u8 *puc = (const u8 *)p;
-    return (puc[2] | (puc[1] << 8) | (puc[0] << 16));
-}
-
-static inline void put_unaligned_be24(u32 v, void *p)
-{
-    u8 *puc = (u8 *) p;
-
-    puc[0] = (v >> 16) & 0xFF;
-    puc[1] = (v >> 8) & 0xFF;
-    puc[2] = (v >> 0) & 0xFF;
-}
+/* get_unaligned_{le,be}24 and put_unaligned_be24 are provided by <asm/unaligned.h> in Linux 5.15+ */
 
 #define wrap(max, x)        ((max) - 1 - (x))
 
