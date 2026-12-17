@@ -2635,12 +2635,15 @@ for ovl_name, exp_hw in [
     ("ums9230-x6525-overlay.dtbo", b"androidboot.hardware=X6525"),
     ("ums9230-x6528-overlay.dtbo", b"androidboot.hardware=X6528"),
     ("ums9230-x6528b-overlay.dtbo", b"androidboot.hardware=X6528B"),
-    ("ums9230-m5a-overlay.dtbo", b"sprd,ums9230-1h10"),
+    ("ums9230-m5a-overlay.dtbo", b"androidboot.hardware=ums9230_1h10"),
 ]:
     ovl_path = f"{dist}/dtbo/{ovl_name}"
-    ovl_fixups = parse_fdt_node(open(ovl_path, "rb").read(), "__fixups__")
+    ovl_raw = open(ovl_path, "rb").read()
+    ovl_fixups = parse_fdt_node(ovl_raw, "__fixups__")
     missing_fx = sorted(set(ovl_fixups) - set(base_syms))
     assert not missing_fx, f"{ovl_name} __fixups__ missing in base DTB: {missing_fx}"
+    if "m5a" in ovl_name:
+        assert b"sprd,ums9230-1h10" in ovl_raw, f"Raw {ovl_name} missing sprd,ums9230-1h10!"
     if shutil.which("fdtoverlay"):
         merged_dtb = f"{out_dir}/merged_{ovl_name}.dtb"
         subprocess.run(["fdtoverlay", "-i", f"{dist}/dtb/ums9230-base.dtb", "-o", merged_dtb, ovl_path], check=True)
@@ -2652,7 +2655,7 @@ for ovl_name, exp_hw in [
             assert b"widevine@df400000" in mb, f"Merged {ovl_name} missing widevine@df400000!"
             assert b"widevine@e4c00000" not in mb, f"Merged {ovl_name} still has overlapping widevine@e4c00000!"
         if "m5a" in ovl_name:
-            for m5a_tok in (b"chipone_tddi", b"chipone,fingerprint", b"ti,bq2560x_chg"):
+            for m5a_tok in (b"lcd_icnl9916_hlt_mipi_hd_90", b"chipone_tddi", b"chipone,fingerprint", b"ti,bq2560x_chg"):
                 assert m5a_tok in mb, f"Merged {ovl_name} missing {m5a_tok!r}!"
         print(f"  fdtoverlay merge test ({ovl_name}): PASS ({len(ovl_fixups)} fixups OK)")
 
