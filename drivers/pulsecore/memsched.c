@@ -112,9 +112,17 @@ static void ms_apply_profile(const struct pc_profile_data *cfg)
 	WRITE_ONCE(profile_penalty_scale,
 		   clamp(cfg->ms_penalty_scale, 256U, 2048U));
 	WRITE_ONCE(bg_little_contain, cfg->ms_bg_little_contain ? 1U : 0U);
-	if (tier > PC_TIER_2GB && tier < PC_TIER_8GB)
+	if (tier == PC_TIER_2GB) {
+		bool allow = (cfg == &pc_profiles[PC_PROFILE_SMOOTH] ||
+			      cfg == &pc_profiles[PC_PROFILE_GAMING] ||
+			      cfg == &pc_profiles[PC_PROFILE_ULTRA]);
+
+		WRITE_ONCE(protect_fg_preempt,
+			   (allow && cfg->ms_protect_fg_preempt) ? 1U : 0U);
+	} else {
 		WRITE_ONCE(protect_fg_preempt,
 			   cfg->ms_protect_fg_preempt ? 1U : 0U);
+	}
 }
 
 static int ms_detect_tier(void)
@@ -129,19 +137,6 @@ static int ms_detect_tier(void)
 		return PC_TIER_6GB;
 	return PC_TIER_8GB;
 }
-
-/*
- * Legacy entry hook kept for API compatibility (counts entries without
- * inflating pressure on 5-us ZRAM faults). Real spike tracking runs via
- * pulsecore_memsched_on_memstall_tick() in psi_memstall_tick().
- */
-void pulsecore_memsched_on_memstall(void)
-{
-	if (!pc_running() || !atomic_read(&ms_enabled))
-		return;
-	raw_cpu_inc(ms_stat_memstalls);
-}
-EXPORT_SYMBOL_GPL(pulsecore_memsched_on_memstall);
 
 /*
  * TruePSI spike hook: called from kernel/sched/psi.c:psi_memstall_tick() ONLY

@@ -1,13 +1,16 @@
 /* SPDX-License-Identifier: GPL-2.0 */
 /*
- * PulseGuard (v1.2.0): self-healing stability supervisor & panic blackbox.
+ * PulseGuard (v1.5.0): self-healing stability supervisor & panic blackbox.
  *
- * Computes a lock-free stability health score (0..100) lazily from ThermFlow
- * DualTherm headroom, MemSched TruePSI memory pressure, and recent OOM events:
- *   NORMAL   (>= 70): 100% boost scale (1024)
- *   GUARDED  (35..69, exit >= 74): 50% boost scale (512)
- *   DEGRADED (< 35, exit >= 45):    0% boost scale (0) — sheds all boosts and
- *                                   maximizes kswapd reclaim discount.
+ * Computes a lock-free stability health score (0..100) cached over a 20 ms TTL
+ * from ThermFlow DualTherm headroom, MemSched TruePSI memory/IO pressure, and
+ * recent OOM events (bypassed on OOM notes and sysfs reads):
+ *   NORMAL   (>= 70):              100% boost scale (1024)
+ *   GUARDED  (35..69, exit >= 74):  50% boost scale (512)
+ *   DEGRADED (< 35, exit >= 41):    25% boost scale (256) on thermal/pressure
+ *                                  degraded; 0% boost scale (0) strictly when
+ *                                  pg_oom_recent > 0 (maximizes kswapd reclaim
+ *                                  discount and sheds all boosts).
  *
  * Also registers a zero-allocation panic_notifier_list flight recorder so any
  * kernel panic dumps a 1-line PulseCore telemetry summary into dmesg/ramoops.
@@ -41,9 +44,12 @@ static atomic_t pg_guard_trips		= ATOMIC_INIT(0);
 static atomic_t pg_oom_total		= ATOMIC_INIT(0);
 static atomic_t pg_oom_recent		= ATOMIC_INIT(0);
 static atomic_long_t pg_oom_decay_jiffies = ATOMIC_LONG_INIT(0);
+static atomic_long_t pg_next_eval_jiffies = ATOMIC_LONG_INIT(0);
 
 static unsigned int pg_guarded_thresh	= 70;
 static unsigned int pg_degraded_thresh	= 35;
+
+static int pg_evaluate_locked_free(bool force);
 
 static int pg_oom_penalty_now(void)
 {
@@ -86,27 +92,52 @@ void pulsecore_guard_note_oom(void)
 			break;
 		next = old + 1;
 	} while (atomic_cmpxchg(&pg_oom_recent, old, next) != old);
+
+	/* Bypass 20 ms cache immediately on OOM so boosts shed without delay. */
+	atomic_long_set(&pg_next_eval_jiffies, (long)(jiffies - 1));
+	if (pc_running() && atomic_read(&pg_enabled))
+		pg_evaluate_locked_free(true);
 }
 EXPORT_SYMBOL_GPL(pulsecore_guard_note_oom);
 
-static int pg_evaluate_locked_free(void)
+static int pg_evaluate_locked_free(bool force)
 {
-	unsigned int headroom = pulsecore_thermflow_headroom();
-	int pressure = pulsecore_memsched_pressure();
-	int io_pres = pulsecore_memsched_io_pressure();
-	int therm_pen = (int)(((PC_FP_ONE - min(headroom, PC_FP_ONE)) * 50U) >> 10);
-	int pres_weight = pc_is_low_ram() ? 35 : 25;
-	int pres_pen = (int)((clamp(pressure, 0, (int)PC_FP_ONE) * pres_weight) >> 10);
-	int oom_pen = pg_oom_penalty_now();
-	int io_weight = (oom_pen == 0 && headroom >= 384U) ? 20 : 25;
-	int io_pen = (int)((clamp(io_pres, 0, (int)PC_FP_ONE) * io_weight) >> 10);
-	int score = clamp(100 - therm_pen - pres_pen - io_pen - oom_pen, 0, 100);
-	int prev = atomic_read(&pg_state);
-	int next = prev;
-	int deg_th = (int)READ_ONCE(pg_degraded_thresh);
-	int grd_th = (int)READ_ONCE(pg_guarded_thresh);
+	unsigned long now = jiffies;
+	unsigned long ttl = max_t(unsigned long, msecs_to_jiffies(20), 1UL);
+	unsigned int headroom;
+	int pressure, io_pres, therm_pen, pres_weight, pres_pen;
+	int oom_pen, io_weight, io_pen, score, prev, next, deg_th, grd_th;
 
-	atomic_set(&pg_last_score, score);
+	if (!force) {
+		unsigned long next_eval =
+			(unsigned long)atomic_long_read(&pg_next_eval_jiffies);
+
+		if (time_before(now, next_eval))
+			return atomic_read(&pg_state);
+		if (atomic_long_cmpxchg(&pg_next_eval_jiffies, (long)next_eval,
+					(long)(now + ttl)) != (long)next_eval)
+			return atomic_read(&pg_state);
+	} else {
+		atomic_long_set(&pg_next_eval_jiffies, (long)(now + ttl));
+	}
+
+	headroom = pulsecore_thermflow_headroom();
+	pressure = pulsecore_memsched_pressure();
+	io_pres = pulsecore_memsched_io_pressure();
+	therm_pen = (int)(((PC_FP_ONE - min(headroom, PC_FP_ONE)) * 50U) >> 10);
+	pres_weight = pc_is_low_ram() ? 35 : 25;
+	pres_pen = (int)((clamp(pressure, 0, (int)PC_FP_ONE) * pres_weight) >> 10);
+	oom_pen = pg_oom_penalty_now();
+	io_weight = (oom_pen == 0 && headroom >= 384U) ? 20 : 25;
+	io_pen = (int)((clamp(io_pres, 0, (int)PC_FP_ONE) * io_weight) >> 10);
+	score = clamp(100 - therm_pen - pres_pen - io_pen - oom_pen, 0, 100);
+	prev = atomic_read(&pg_state);
+	next = prev;
+	deg_th = (int)READ_ONCE(pg_degraded_thresh);
+	grd_th = (int)READ_ONCE(pg_guarded_thresh);
+
+	if (score != atomic_read(&pg_last_score))
+		atomic_set(&pg_last_score, score);
 
 	if (score < deg_th) {
 		next = PG_STATE_DEGRADED;
@@ -129,10 +160,13 @@ static int pg_evaluate_locked_free(void)
 
 	if (next != prev && atomic_cmpxchg(&pg_state, prev, next) == prev) {
 		if (next == PG_STATE_DEGRADED) {
+			int oom_rec = atomic_read(&pg_oom_recent);
+
 			atomic_inc(&pg_guard_trips);
-			pr_warn_ratelimited("degraded (health=%d headroom=%u pressure=%d io_pressure=%d oom=%d), shedding boosts\n",
+			pr_warn_ratelimited("degraded (health=%d headroom=%u pressure=%d io_pressure=%d oom=%d), scale=%u\n",
 					    score, headroom, pressure, io_pres,
-					    atomic_read(&pg_oom_recent));
+					    oom_rec,
+					    oom_rec > 0 ? 0U : (PC_FP_ONE / 4));
 		} else if (prev == PG_STATE_DEGRADED) {
 			pr_info_ratelimited("recovered to %s (health=%d)\n",
 					    pg_state_names[next], score);
@@ -149,7 +183,7 @@ unsigned int pulsecore_guard_boost_scale(void)
 	if (!pc_running() || !atomic_read(&pg_enabled))
 		return PC_FP_ONE;
 
-	st = pg_evaluate_locked_free();
+	st = pg_evaluate_locked_free(false);
 	if (st == PG_STATE_DEGRADED)
 		return atomic_read(&pg_oom_recent) > 0 ? 0 : (PC_FP_ONE / 4);
 	if (st == PG_STATE_GUARDED)
@@ -162,7 +196,7 @@ bool pulsecore_guard_is_degraded(void)
 {
 	if (!pc_running() || !atomic_read(&pg_enabled))
 		return false;
-	return pg_evaluate_locked_free() == PG_STATE_DEGRADED;
+	return pg_evaluate_locked_free(false) == PG_STATE_DEGRADED;
 }
 EXPORT_SYMBOL_GPL(pulsecore_guard_is_degraded);
 
@@ -198,7 +232,7 @@ static bool pg_panic_registered;
 
 int pg_telemetry_snprint(char *buf, size_t size)
 {
-	int st = pg_evaluate_locked_free();
+	int st = pg_evaluate_locked_free(true);
 
 	if (st < 0 || st >= PG_STATE_MAX)
 		st = PG_STATE_NORMAL;
@@ -234,14 +268,14 @@ static struct kobj_attribute pg_attr_enabled =
 
 static ssize_t health_score_show(struct kobject *k, struct kobj_attribute *a, char *buf)
 {
-	pg_evaluate_locked_free();
+	pg_evaluate_locked_free(true);
 	return scnprintf(buf, PAGE_SIZE, "%d\n", atomic_read(&pg_last_score));
 }
 static struct kobj_attribute pg_attr_health = __ATTR_RO(health_score);
 
 static ssize_t state_show(struct kobject *k, struct kobj_attribute *a, char *buf)
 {
-	int st = pg_evaluate_locked_free();
+	int st = pg_evaluate_locked_free(true);
 
 	if (st < 0 || st >= PG_STATE_MAX)
 		st = PG_STATE_NORMAL;
@@ -251,7 +285,7 @@ static struct kobj_attribute pg_attr_state = __ATTR_RO(state);
 
 static ssize_t stats_show(struct kobject *k, struct kobj_attribute *a, char *buf)
 {
-	int st = pg_evaluate_locked_free();
+	int st = pg_evaluate_locked_free(true);
 
 	if (st < 0 || st >= PG_STATE_MAX)
 		st = PG_STATE_NORMAL;
@@ -286,6 +320,7 @@ int __init pulseguard_init(void)
 	int ret;
 
 	atomic_long_set(&pg_oom_decay_jiffies, (long)jiffies);
+	atomic_long_set(&pg_next_eval_jiffies, (long)(jiffies - 1));
 	ret = kobject_init_and_add(&pc_subsystems[PC_SUBSYS_PULSEGUARD].kobj,
 				   &pg_ktype, pc_root_kobj, "%s",
 				   pc_subsystems[PC_SUBSYS_PULSEGUARD].name);

@@ -27,11 +27,15 @@
 #include <linux/sysfs.h>
 #include <linux/string.h>
 #include <linux/percpu.h>
+#include <linux/topology.h>
 #include <uapi/linux/input-event-codes.h>
 #include "pulsecore_internal.h"
 
-#define FP_LAUNCH_TOUCH_CORR_MS	600U	/* max touch -> launch correlation */
-#define FP_FRAMEIDLE_WINDOW_MS	35U	/* covers 30/60/90 FPS VSync gaps */
+#define FP_LAUNCH_TOUCH_CORR_MS		600U	/* max touch -> launch correlation */
+#define FP_LAUNCH_TOUCH_CORR_LOW_RAM_MS	900U	/* 3 GB eMMC cold-launch resilience */
+#define FP_THUMB_HOLD_MS		2000U	/* sustained drag threshold */
+#define FP_3D_RECENT_JIFFIES		(2UL * HZ)
+#define FP_FRAMEIDLE_WINDOW_MS		35U	/* covers 30/60/90 FPS VSync gaps */
 #define FP_VBLANK_MIN_NS	5000000ULL	/* 200 Hz ceiling */
 #define FP_VBLANK_MAX_NS	25000000ULL	/* 40 Hz floor */
 #define FP_VBLANK_ACTIVE_MS	100U	/* active display scanout window */
@@ -59,8 +63,16 @@ static unsigned int idle_latency_cap_us	= 300;	/* max cpuidle exit latency */
 static unsigned long fp_boost_until_jiffies;
 static unsigned long fp_launch_until_jiffies;
 static unsigned long fp_last_touch_jiffies;
+static unsigned long fp_touch_start_jiffies;
 static atomic_t fp_has_touched		= ATOMIC_INIT(0);
 static atomic_t fp_launch_pid		= ATOMIC_INIT(0);
+static atomic_t fp_touch_down		= ATOMIC_INIT(0);
+static atomic_t fp_mt_slots_down	= ATOMIC_INIT(0);
+static atomic_t fp_thumb_hold_active	= ATOMIC_INIT(0);
+
+/* Lightweight 3D game-engine thread witness for GamePulse. */
+static atomic_long_t fp_3d_seen_jiffies	= ATOMIC_LONG_INIT(0);
+static atomic_t fp_has_3d_seen		= ATOMIC_INIT(0);
 
 /* FrameRateSense: lock-free hardware VBlank refresh-rate telemetry. */
 static u64 fp_last_vblank_ns;
@@ -87,6 +99,93 @@ static void fp_apply_profile(const struct pc_profile_data *cfg)
 	atomic_set(&fp_thermal_derate, cfg->fp_thermal_derate ? 1 : 0);
 }
 
+static inline bool fp_is_big_cpu(int cpu)
+{
+#ifdef arch_scale_cpu_capacity
+	return arch_scale_cpu_capacity(cpu) >= SCHED_CAPACITY_SCALE;
+#else
+	return true;
+#endif
+}
+
+static inline void fp_note_3d_seen(void)
+{
+	unsigned long now = jiffies;
+	unsigned long step = max_t(unsigned long, HZ / 20UL, 1UL);
+
+	if (!atomic_read(&fp_has_3d_seen)) {
+		atomic_long_set(&fp_3d_seen_jiffies, (long)now);
+		atomic_set_release(&fp_has_3d_seen, 1);
+		return;
+	}
+	if (time_after_eq(now,
+			  (unsigned long)atomic_long_read(&fp_3d_seen_jiffies) + step))
+		atomic_long_set(&fp_3d_seen_jiffies, (long)now);
+}
+
+static inline void fp_note_touch_start(void)
+{
+	if (!atomic_read(&fp_touch_down)) {
+		WRITE_ONCE(fp_touch_start_jiffies, jiffies);
+		atomic_set(&fp_thumb_hold_active, 0);
+		atomic_set_release(&fp_touch_down, 1);
+	}
+}
+
+static inline void fp_clear_touch_hold(void)
+{
+	atomic_set(&fp_mt_slots_down, 0);
+	atomic_set(&fp_touch_down, 0);
+	atomic_set(&fp_thumb_hold_active, 0);
+}
+
+void pulsecore_framepulse_on_screen_state(bool on)
+{
+	unsigned long expired = jiffies - 1UL;
+
+	if (on)
+		return;
+
+	WRITE_ONCE(fp_boost_until_jiffies, expired);
+	WRITE_ONCE(fp_launch_until_jiffies, expired);
+	atomic_set(&fp_launch_pid, 0);
+	fp_clear_touch_hold();
+	atomic_set(&fp_has_3d_seen, 0);
+}
+
+bool pulsecore_framepulse_3d_recent(void)
+{
+	unsigned long seen;
+
+	if (!pc_running() || !atomic_read(&fp_enabled) || !pulsecore_screen_is_on())
+		return false;
+	if (!atomic_read_acquire(&fp_has_3d_seen))
+		return false;
+	seen = (unsigned long)atomic_long_read(&fp_3d_seen_jiffies);
+	return time_before(jiffies, seen + FP_3D_RECENT_JIFFIES);
+}
+EXPORT_SYMBOL_GPL(pulsecore_framepulse_3d_recent);
+
+bool pulsecore_framepulse_is_thumb_hold(void)
+{
+	unsigned long now;
+
+	if (!pc_running() || !atomic_read(&fp_enabled) || !pulsecore_screen_is_on())
+		return false;
+	if (!atomic_read_acquire(&fp_touch_down))
+		return false;
+	if (!atomic_read(&fp_thumb_hold_active))
+		return false;
+	now = jiffies;
+	if (!atomic_read_acquire(&fp_has_touched) ||
+	    !time_before(now, READ_ONCE(fp_last_touch_jiffies) + 2UL * HZ))
+		return false;
+	return time_after(now,
+			  READ_ONCE(fp_touch_start_jiffies) +
+			  msecs_to_jiffies(FP_THUMB_HOLD_MS));
+}
+EXPORT_SYMBOL_GPL(pulsecore_framepulse_is_thumb_hold);
+
 static inline void fp_arm_window(unsigned int ms)
 {
 	unsigned long now = jiffies;
@@ -100,7 +199,7 @@ static inline void fp_arm_window(unsigned int ms)
 	WRITE_ONCE(fp_last_touch_jiffies, now);
 
 	if (first || !time_before(now, prev_until))
-		raw_cpu_inc(fp_boost_events);
+		this_cpu_inc(fp_boost_events);
 
 	if (first || !time_before(now, prev_until) || time_after(until, prev_until))
 		WRITE_ONCE(fp_boost_until_jiffies, until);
@@ -114,7 +213,7 @@ static void fp_arm_launch(pid_t tgid)
 {
 	unsigned long now = jiffies;
 	unsigned long last_touch;
-	unsigned int ms;
+	unsigned int ms, corr_ms;
 
 	if (tgid <= 0)
 		return;
@@ -123,8 +222,10 @@ static void fp_arm_launch(pid_t tgid)
 	if (pulsecore_guard_is_degraded())
 		return;
 
+	corr_ms = pc_is_low_ram() ?
+		  FP_LAUNCH_TOUCH_CORR_LOW_RAM_MS : FP_LAUNCH_TOUCH_CORR_MS;
 	last_touch = READ_ONCE(fp_last_touch_jiffies);
-	if (!time_before(now, last_touch + msecs_to_jiffies(FP_LAUNCH_TOUCH_CORR_MS)))
+	if (!time_before(now, last_touch + msecs_to_jiffies(corr_ms)))
 		return;
 
 	ms = READ_ONCE(launch_boost_ms);
@@ -138,7 +239,7 @@ static void fp_arm_launch(pid_t tgid)
 
 	atomic_set(&fp_launch_pid, tgid);
 	WRITE_ONCE(fp_launch_until_jiffies, now + msecs_to_jiffies(ms));
-	raw_cpu_inc(fp_launch_events);
+	this_cpu_inc(fp_launch_events);
 	pulsecore_pulsegov_kick(max(READ_ONCE(util_clamp_min),
 				    READ_ONCE(launch_util_min)));
 }
@@ -150,33 +251,58 @@ static void fp_arm_launch(pid_t tgid)
 void pulsecore_framepulse_input_event(unsigned int type, unsigned int code,
 				      int value)
 {
-	if (!pc_running() || !atomic_read(&fp_enabled))
+	if (!pc_running() || !atomic_read(&fp_enabled) ||
+	    !pulsecore_screen_is_on())
 		return;
 
 	if (type == EV_ABS) {
-		if (code == ABS_MT_TRACKING_ID && value >= 0) {
-			fp_arm_window(READ_ONCE(input_boost_ms));
-			pulsecore_pulsegov_kick(READ_ONCE(util_clamp_min));
+		if (code == ABS_MT_TRACKING_ID) {
+			if (value >= 0) {
+				if (atomic_read(&fp_mt_slots_down) < 10)
+					atomic_inc(&fp_mt_slots_down);
+				fp_note_touch_start();
+				fp_arm_window(READ_ONCE(input_boost_ms));
+				pulsecore_pulsegov_kick(READ_ONCE(util_clamp_min));
+			} else if (atomic_dec_if_positive(&fp_mt_slots_down) <= 0) {
+				fp_clear_touch_hold();
+			}
 		} else if (code == ABS_MT_POSITION_X ||
 			   code == ABS_MT_POSITION_Y) {
+			fp_note_touch_start();
+			if (!atomic_read(&fp_thumb_hold_active) &&
+			    time_after(jiffies,
+				       READ_ONCE(fp_touch_start_jiffies) +
+				       msecs_to_jiffies(FP_THUMB_HOLD_MS)))
+				atomic_set(&fp_thumb_hold_active, 1);
 			fp_arm_window(READ_ONCE(scroll_boost_ms));
 		}
 		return;
 	}
 
-	if (type == EV_KEY && value > 0) {
-		switch (code) {
-		case BTN_TOUCH:
-		case KEY_POWER:
-		case KEY_VOLUMEUP:
-		case KEY_VOLUMEDOWN:
-		case KEY_HOME:
-		case KEY_BACK:
-			fp_arm_window(READ_ONCE(input_boost_ms));
-			pulsecore_pulsegov_kick(READ_ONCE(util_clamp_min));
-			break;
-		default:
-			break;
+	if (type == EV_KEY) {
+		if (code == BTN_TOUCH) {
+			if (value > 0) {
+				fp_note_touch_start();
+				fp_arm_window(READ_ONCE(input_boost_ms));
+				pulsecore_pulsegov_kick(READ_ONCE(util_clamp_min));
+			} else {
+				fp_clear_touch_hold();
+			}
+			return;
+		}
+		/* Do not boost on KEY_POWER while screen is on (screen-off press). */
+		if (value > 0) {
+			switch (code) {
+			case KEY_VOLUMEUP:
+			case KEY_VOLUMEDOWN:
+			case KEY_HOME:
+			case KEY_BACK:
+				fp_arm_window(READ_ONCE(input_boost_ms));
+				pulsecore_pulsegov_kick(READ_ONCE(util_clamp_min));
+				break;
+			default:
+				break;
+			}
 		}
 	}
 }
@@ -343,9 +469,13 @@ bool pulsecore_is_render_thread(struct task_struct *p)
 	c = p->comm;
 	switch (c[0]) {
 	case 'R':
+		if (!strncmp(c, "RHIThread", 9) ||
+		    !strncmp(c, "RenderLoop", 10)) {
+			fp_note_3d_seen();
+			return true;
+		}
 		return !strncmp(c, "RenderThread", 12) ||
-		       !strncmp(c, "RenderEngine", 12) ||
-		       !strncmp(c, "RHIThread", 9);
+		       !strncmp(c, "RenderEngine", 12);
 	case 's':
 		return !strncmp(c, "surfaceflinger", 14);
 	case 'S':
@@ -354,25 +484,36 @@ bool pulsecore_is_render_thread(struct task_struct *p)
 	case 'h':
 		return !strncmp(c, "hwuiTask", 8);
 	case 'U':
-		return !strncmp(c, "UnityMain", 9) ||
-		       !strncmp(c, "UnityGfx", 8);
+		if (!strncmp(c, "UnityMain", 9) ||
+		    !strncmp(c, "UnityChoreograp", 15)) {
+			fp_note_3d_seen();
+			return true;
+		}
+		return !strncmp(c, "UnityGfx", 8);
 	case 'G':
-		return !strncmp(c, "GameThread", 10) ||
-		       !strncmp(c, "GLThread", 8);
-	case 'A':
-		return !strncmp(c, "AudioOut_", 9) ||
-		       !strncmp(c, "AAudio", 6) ||
-		       !strncmp(c, "AudioTrack", 10);
-	case 'F':
-		return !strncmp(c, "FastMixer", 9) ||
-		       !strncmp(c, "FMOD", 4);
+		if (!strncmp(c, "GameThread", 10) ||
+		    !strncmp(c, "GPUThread", 9)) {
+			fp_note_3d_seen();
+			return true;
+		}
+		return !strncmp(c, "GLThread", 8);
+	case 'E':
+		if (!strncmp(c, "EmuThread", 9)) {
+			fp_note_3d_seen();
+			return true;
+		}
+		return false;
 	case 'I':
 		return !strncmp(c, "InputDispatch", 13) ||
 		       !strncmp(c, "InputReader", 11);
 	case 'v':
 		return !strncmp(c, "vkQueue", 7);
 	case 'V':
-		return !strncmp(c, "Vulkan", 6);
+		if (!strncmp(c, "Vulkan", 6)) {
+			fp_note_3d_seen();
+			return true;
+		}
+		return false;
 	case 'm':
 		return !strncmp(c, "mali-cmar", 9);
 	case 'C':
@@ -571,7 +712,8 @@ unsigned int pulsecore_framepulse_idle_latency_cap_us(void)
 	unsigned int cap, gscale, headroom = PC_FP_ONE;
 	enum pulsecore_profile prof;
 
-	if (!pc_running() || !atomic_read(&fp_enabled))
+	if (!pc_running() || !atomic_read(&fp_enabled) ||
+	    !pulsecore_screen_is_on())
 		return 0;
 
 	cap = READ_ONCE(idle_latency_cap_us);
@@ -587,8 +729,23 @@ unsigned int pulsecore_framepulse_idle_latency_cap_us(void)
 			return 0;
 	}
 
-	if (pulsecore_framepulse_boost_active())
-		return cap;
+	if (pulsecore_framepulse_boost_active()) {
+		if (!pulsecore_framepulse_is_thumb_hold() ||
+		    fp_is_big_cpu(raw_smp_processor_id()))
+			return cap;
+		/*
+		 * Sustained thumb-hold (> 2s drag): let idle little cores
+		 * deep-sleep unless recently VIP-stamped on this CPU.
+		 */
+		{
+			unsigned long vip_j = raw_cpu_read(fp_vip_jiffies);
+
+			if (vip_j && time_before(jiffies,
+						 vip_j + msecs_to_jiffies(FP_FRAMEIDLE_WINDOW_MS)))
+				return cap;
+		}
+		return 0;
+	}
 
 	if (!atomic_read(&fp_frame_idle))
 		return 0;
@@ -613,7 +770,7 @@ unsigned int pulsecore_framepulse_idle_latency_cap_us(void)
 
 		if (vip_j && time_before(jiffies,
 					 vip_j + msecs_to_jiffies(win_ms))) {
-			raw_cpu_inc(fp_frameidle_hits);
+			this_cpu_inc(fp_frameidle_hits);
 			return cap;
 		}
 	}
@@ -727,7 +884,7 @@ static struct kobj_attribute fp_attr_active = __ATTR_RO(boost_active);
 static ssize_t last_touch_age_ms_show(struct kobject *k,
 				      struct kobj_attribute *a, char *buf)
 {
-	if (!atomic_read(&fp_has_touched))
+	if (!atomic_read_acquire(&fp_has_touched))
 		return scnprintf(buf, PAGE_SIZE, "0\n");
 	return scnprintf(buf, PAGE_SIZE, "%u\n",
 			 jiffies_to_msecs(jiffies -
@@ -843,6 +1000,7 @@ int __init framepulse_init(void)
 	WRITE_ONCE(fp_boost_until_jiffies, jiffies);
 	WRITE_ONCE(fp_launch_until_jiffies, jiffies);
 	WRITE_ONCE(fp_last_touch_jiffies, jiffies);
+	WRITE_ONCE(fp_touch_start_jiffies, jiffies);
 	pc_subsystems[PC_SUBSYS_FRAMEPULSE].apply_profile = fp_apply_profile;
 	ret = kobject_init_and_add(&pc_subsystems[PC_SUBSYS_FRAMEPULSE].kobj,
 				   &fp_ktype, pc_root_kobj, "%s",

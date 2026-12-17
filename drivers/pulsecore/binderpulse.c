@@ -25,6 +25,7 @@
 #include <linux/sched/signal.h>
 #include <linux/jiffies.h>
 #include <linux/atomic.h>
+#include <linux/spinlock.h>
 #include <linux/sysfs.h>
 #include <linux/percpu.h>
 #include "pulsecore_internal.h"
@@ -34,13 +35,14 @@
 #define BP_VIP_CASS_MIN		580U	/* cleanly > A55 cap (544) for A75 */
 
 struct bp_slot {
-	atomic_t pid;
+	pid_t pid;
 	unsigned long until_jiffies;
 	u8 vip;
 };
 
+static DEFINE_RAW_SPINLOCK(bp_slots_lock);
 static struct bp_slot bp_slots[BP_SLOTS];
-static atomic_t bp_cursor		= ATOMIC_INIT(0);
+static unsigned int bp_cursor;
 static atomic_t bp_enabled		= ATOMIC_INIT(1);
 static unsigned int bp_boost_ms		= 25;
 static unsigned int bp_util_floor	= 224;
@@ -61,23 +63,25 @@ static void bp_apply_profile(const struct pc_profile_data *cfg)
 static inline bool bp_slot_lookup(pid_t pid, bool *vip_out)
 {
 	unsigned long now = jiffies;
+	unsigned long flags;
 	unsigned int i;
+	bool found = false;
 
 	if (pid <= 0)
 		return false;
 
+	raw_spin_lock_irqsave(&bp_slots_lock, flags);
 	for (i = 0; i < BP_SLOTS; i++) {
-		if (atomic_read(&bp_slots[i].pid) == pid) {
-			/* Pair with writer's smp_wmb() before pid publication. */
-			smp_rmb();
-			if (time_before(now, READ_ONCE(bp_slots[i].until_jiffies))) {
-				if (vip_out)
-					*vip_out = READ_ONCE(bp_slots[i].vip) != 0;
-				return true;
-			}
+		if (bp_slots[i].pid == pid &&
+		    time_before(now, bp_slots[i].until_jiffies)) {
+			if (vip_out)
+				*vip_out = bp_slots[i].vip != 0;
+			found = true;
+			break;
 		}
 	}
-	return false;
+	raw_spin_unlock_irqrestore(&bp_slots_lock, flags);
+	return found;
 }
 
 static inline unsigned int bp_effective_scale(unsigned int val)
@@ -135,14 +139,15 @@ static inline bool bp_caller_is_interactive(struct task_struct *caller,
 
 /*
  * Called from drivers/android/binder.c:binder_wakeup_thread_ilocked() under
- * proc->inner_lock (atomic spinlock context). 100% lock-free, O(16) scan.
+ * proc->inner_lock (atomic spinlock context). O(16) scan under leaf raw spinlock.
  */
 void pulsecore_binderpulse_on_sync(struct task_struct *caller,
 				   struct task_struct *target)
 {
 	unsigned int ms, i, idx;
-	unsigned long now, until;
+	unsigned long now, until, flags;
 	bool caller_vip = false;
+	bool updated = false;
 	pid_t tpid;
 
 	if (!pc_running() || !atomic_read(&bp_enabled) || !caller || !target)
@@ -165,48 +170,49 @@ void pulsecore_binderpulse_on_sync(struct task_struct *caller,
 	now = jiffies;
 	until = now + msecs_to_jiffies(ms);
 
+	raw_spin_lock_irqsave(&bp_slots_lock, flags);
 	/* Refresh existing slot or claim an expired slot before evicting live ones. */
 	idx = BP_SLOTS;
 	for (i = 0; i < BP_SLOTS; i++) {
-		pid_t spid = atomic_read(&bp_slots[i].pid);
+		pid_t spid = bp_slots[i].pid;
 
 		if (spid == tpid) {
-			unsigned long old_until = READ_ONCE(bp_slots[i].until_jiffies);
-			u8 prev_vip = READ_ONCE(bp_slots[i].vip);
+			unsigned long old_until = bp_slots[i].until_jiffies;
+			u8 prev_vip = bp_slots[i].vip;
 
-			WRITE_ONCE(bp_slots[i].until_jiffies, until);
+			bp_slots[i].until_jiffies = until;
 			/*
 			 * Preserve an in-flight VIP boost until its window expires
 			 * so an overlapping non-VIP ping cannot strip A75 priority
 			 * mid-frame, while still releasing A75 once expired.
 			 */
 			if (caller_vip)
-				WRITE_ONCE(bp_slots[i].vip, 1);
+				bp_slots[i].vip = 1;
 			else if (!prev_vip || !time_before(now, old_until))
-				WRITE_ONCE(bp_slots[i].vip, 0);
-			raw_cpu_inc(bp_stat_boosts);
-			if (caller_vip)
-				raw_cpu_inc(bp_stat_vip_boosts);
-			return;
+				bp_slots[i].vip = 0;
+			updated = true;
+			break;
 		}
 		if (idx == BP_SLOTS &&
-		    (spid == 0 || !time_before(now, READ_ONCE(bp_slots[i].until_jiffies))))
+		    (spid == 0 || !time_before(now, bp_slots[i].until_jiffies)))
 			idx = i;
 	}
 
-	if (idx == BP_SLOTS)
-		idx = (unsigned int)(atomic_inc_return(&bp_cursor) - 1) & BP_SLOT_MASK;
+	if (!updated) {
+		if (idx == BP_SLOTS)
+			idx = bp_cursor++ & BP_SLOT_MASK;
+		bp_slots[idx].pid = tpid;
+		bp_slots[idx].until_jiffies = until;
+		bp_slots[idx].vip = caller_vip ? 1 : 0;
+	}
 
-	/* Clear pid before updating expiry/vip so concurrent readers never see a torn tuple. */
-	atomic_set(&bp_slots[idx].pid, 0);
-	smp_wmb();
-	WRITE_ONCE(bp_slots[idx].until_jiffies, until);
-	WRITE_ONCE(bp_slots[idx].vip, caller_vip ? 1 : 0);
-	smp_wmb();
-	atomic_set(&bp_slots[idx].pid, tpid);
-	raw_cpu_inc(bp_stat_boosts);
+	this_cpu_inc(bp_stat_boosts);
 	if (caller_vip)
-		raw_cpu_inc(bp_stat_vip_boosts);
+		this_cpu_inc(bp_stat_vip_boosts);
+	raw_spin_unlock_irqrestore(&bp_slots_lock, flags);
+
+	if (caller_vip && pulsecore_screen_is_on())
+		pulsecore_pulsegov_kick(READ_ONCE(bp_util_floor));
 }
 EXPORT_SYMBOL_GPL(pulsecore_binderpulse_on_sync);
 
@@ -236,7 +242,7 @@ unsigned int pulsecore_binderpulse_util_floor(struct task_struct *task)
 		return 0;
 	floor = bp_effective_scale(READ_ONCE(bp_util_floor));
 	if (floor)
-		raw_cpu_inc(bp_stat_sugov_hits);
+		this_cpu_inc(bp_stat_sugov_hits);
 	return floor;
 }
 EXPORT_SYMBOL_GPL(pulsecore_binderpulse_util_floor);
@@ -265,7 +271,7 @@ unsigned int pulsecore_binderpulse_cass_uclamp_min(struct task_struct *task)
 
 	uc = bp_effective_scale(base_uc);
 	if (uc)
-		raw_cpu_inc(bp_stat_cass_steers);
+		this_cpu_inc(bp_stat_cass_steers);
 	return uc;
 }
 EXPORT_SYMBOL_GPL(pulsecore_binderpulse_cass_uclamp_min);
@@ -370,10 +376,11 @@ int __init binderpulse_init(void)
 	int ret;
 
 	for (i = 0; i < BP_SLOTS; i++) {
-		atomic_set(&bp_slots[i].pid, 0);
-		WRITE_ONCE(bp_slots[i].until_jiffies, jiffies);
-		WRITE_ONCE(bp_slots[i].vip, 0);
+		bp_slots[i].pid = 0;
+		bp_slots[i].until_jiffies = jiffies;
+		bp_slots[i].vip = 0;
 	}
+	bp_cursor = 0;
 	pc_subsystems[PC_SUBSYS_BINDERPULSE].apply_profile = bp_apply_profile;
 	ret = kobject_init_and_add(&pc_subsystems[PC_SUBSYS_BINDERPULSE].kobj,
 				   &bp_ktype, pc_root_kobj, "%s",

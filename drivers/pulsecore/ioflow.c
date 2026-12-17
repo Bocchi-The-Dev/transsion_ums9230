@@ -66,6 +66,8 @@ unsigned long pulsecore_ioflow_adjust_ra(struct task_struct *task,
 {
 	bool is_fg = false;
 	bool is_bg = false;
+	bool low_ram, launch;
+	int io_pres;
 
 	if (!pc_running() || !atomic_read(&io_enabled) || !task ||
 	    max_pages < IO_RA_FLOOR_PAGES)
@@ -90,8 +92,12 @@ unsigned long pulsecore_ioflow_adjust_ra(struct task_struct *task,
 			is_bg = true;
 	}
 
+	low_ram = pc_is_low_ram();
+	launch = pulsecore_framepulse_launch_active();
+	io_pres = pulsecore_memsched_io_pressure();
+
 	if (is_fg && !pulsecore_guard_is_degraded() &&
-	    pulsecore_memsched_io_pressure() < 256 &&
+	    io_pres < ((low_ram && launch) ? 384 : 256) &&
 	    pulsecore_memsched_pressure() < 384 &&
 	    (pulsecore_framepulse_boost_active() ||
 	     pulsecore_binderpulse_is_boosted(task) ||
@@ -101,8 +107,13 @@ unsigned long pulsecore_ioflow_adjust_ra(struct task_struct *task,
 		unsigned int pct = READ_ONCE(fg_ra_boost_pct);
 		unsigned long ceil = READ_ONCE(max_ra_pages);
 
-		if (pc_is_low_ram() && ceil > 32UL)
-			ceil = 32UL;
+		if (low_ram) {
+			unsigned long low_cap = (launch && io_pres < 384) ?
+						64UL : 32UL;
+
+			if (ceil > low_cap)
+				ceil = low_cap;
+		}
 
 		if (io_pages && io_pages < ceil)
 			ceil = io_pages;
@@ -115,26 +126,25 @@ unsigned long pulsecore_ioflow_adjust_ra(struct task_struct *task,
 			if (boosted > ceil)
 				boosted = ceil;
 			if (boosted > max_pages) {
-				raw_cpu_inc(io_stat_fg_boosted);
+				this_cpu_inc(io_stat_fg_boosted);
 				return boosted;
 			}
 		}
 		return max_pages;
 	}
 
-	if (is_fg && pc_is_low_ram() &&
-	    pulsecore_memsched_io_pressure() >= 384 && max_pages > 8UL) {
+	if (is_fg && low_ram && io_pres >= 384 && max_pages > 8UL) {
 		unsigned long trimmed = max_pages >> 1;
 
 		if (trimmed < 8UL)
 			trimmed = 8UL;
-		raw_cpu_inc(io_stat_bg_trimmed);
+		this_cpu_inc(io_stat_bg_trimmed);
 		return trimmed;
 	}
 
 	if (is_bg && (pulsecore_framepulse_boost_active() ||
 		      pulsecore_memsched_pressure() >= 256 ||
-		      pulsecore_memsched_io_pressure() >= 192)) {
+		      io_pres >= 192)) {
 		unsigned int pct = READ_ONCE(bg_ra_cap_pct);
 
 		if (pct < 100) {
@@ -143,7 +153,7 @@ unsigned long pulsecore_ioflow_adjust_ra(struct task_struct *task,
 			if (trimmed < IO_RA_FLOOR_PAGES)
 				trimmed = IO_RA_FLOOR_PAGES;
 			if (trimmed < max_pages) {
-				raw_cpu_inc(io_stat_bg_trimmed);
+				this_cpu_inc(io_stat_bg_trimmed);
 				return trimmed;
 			}
 		}
@@ -187,7 +197,7 @@ unsigned long pulsecore_ioflow_cap_iowait_boost(struct task_struct *curr,
 	if (is_bg && !pulsecore_framepulse_boost_active()) {
 		cap = max >> 2;
 		if (boost > cap) {
-			raw_cpu_inc(io_stat_iowait_capped);
+			this_cpu_inc(io_stat_iowait_capped);
 			return cap;
 		}
 		return boost;
@@ -199,7 +209,7 @@ unsigned long pulsecore_ioflow_cap_iowait_boost(struct task_struct *curr,
 	if (eff_scale < PC_FP_ONE) {
 		cap = (boost * eff_scale) >> 10;
 		if (cap < boost) {
-			raw_cpu_inc(io_stat_iowait_capped);
+			this_cpu_inc(io_stat_iowait_capped);
 			return cap;
 		}
 	}
@@ -260,7 +270,7 @@ void pulsecore_ioflow_adjust_dirty_limits(struct task_struct *task,
 	    pulsecore_framepulse_boost_active()) {
 		*thresh = t + (t >> 3);
 		*bg_thresh = bg + (bg >> 3);
-		raw_cpu_inc(io_stat_wb_fg_lifted);
+		this_cpu_inc(io_stat_wb_fg_lifted);
 		return;
 	}
 
@@ -275,7 +285,7 @@ void pulsecore_ioflow_adjust_dirty_limits(struct task_struct *task,
 			*thresh = t - (t >> 2);
 			*bg_thresh = bg - (bg >> 2);
 		}
-		raw_cpu_inc(io_stat_wb_bg_paced);
+		this_cpu_inc(io_stat_wb_bg_paced);
 	}
 }
 EXPORT_SYMBOL_GPL(pulsecore_ioflow_adjust_dirty_limits);

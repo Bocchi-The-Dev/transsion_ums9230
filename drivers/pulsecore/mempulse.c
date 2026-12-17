@@ -13,7 +13,6 @@
 #include <linux/mm.h>
 #include <linux/swap.h>
 #include <linux/atomic.h>
-#include <linux/mutex.h>
 #include <linux/sysfs.h>
 #include <linux/string.h>
 #include <linux/percpu.h>
@@ -38,9 +37,6 @@ static unsigned int compact_gate	= 1;
 static unsigned int swapflow_enabled	= 1;
 static unsigned int fg_swap_cluster	= 2;	/* 4 pages = 16 KiB */
 static unsigned int slabshield_enabled	= 1;
-
-static DEFINE_MUTEX(mp_zram_lock);
-static char zram_comp_algo[16]		= "lz4kd";
 
 /* Deduplicated foreground-chain ring buffer (lock-free cmpxchg guard). */
 static atomic_t fg_chain_busy		= ATOMIC_INIT(0);
@@ -67,6 +63,11 @@ static DEFINE_PER_CPU(unsigned long, mp_swap_bg_clamped);
 static DEFINE_PER_CPU(unsigned long, mp_slab_shielded);
 static DEFINE_PER_CPU(unsigned long, mp_fg_switches);
 
+static inline unsigned long mp_total_ram_mb(void)
+{
+	return (unsigned long)(((u64)pc_totalram_pages() << (PAGE_SHIFT - 10)) >> 10);
+}
+
 static void mp_apply_profile(const struct pc_profile_data *cfg)
 {
 	unsigned int chain_cap = pc_is_low_ram() ? 1U : MP_FG_CHAIN_MAX;
@@ -79,11 +80,6 @@ static void mp_apply_profile(const struct pc_profile_data *cfg)
 	WRITE_ONCE(fg_swap_cluster,
 		   min_t(unsigned int, cfg->mp_fg_swap_cluster,
 			 pc_is_low_ram() ? 1U : MP_SWAP_CLUSTER_MAX));
-	if (cfg->mp_zram_comp) {
-		mutex_lock(&mp_zram_lock);
-		strlcpy(zram_comp_algo, cfg->mp_zram_comp, sizeof(zram_comp_algo));
-		mutex_unlock(&mp_zram_lock);
-	}
 }
 
 bool mp_task_in_fg_chain(const char *comm)
@@ -189,7 +185,7 @@ void pulsecore_mempulse_note_fg_task(struct task_struct *task)
 	smp_wmb();
 	WRITE_ONCE(fg_chain_pos, (pos + 1) % MP_FG_CHAIN_MAX);
 	atomic_set(&fg_last_hash, (int)h);
-	raw_cpu_inc(mp_fg_switches);
+	this_cpu_inc(mp_fg_switches);
 
 out_release:
 	atomic_set_release(&fg_chain_busy, 0);
@@ -203,7 +199,7 @@ EXPORT_SYMBOL_GPL(pulsecore_mempulse_note_fg_task);
  */
 unsigned int pulsecore_mempulse_mglru_ttl_ms(unsigned int fallback_ms)
 {
-	unsigned int ttl, cap;
+	unsigned int cfg_ttl, ttl, cap;
 
 	if (!pc_running() || !atomic_read(&mp_enabled))
 		return fallback_ms;
@@ -213,7 +209,8 @@ unsigned int pulsecore_mempulse_mglru_ttl_ms(unsigned int fallback_ms)
 		return 0;
 
 	cap = pc_is_low_ram() ? 500U : MP_TOUCH_TTL_CAP_MS;
-	ttl = min(READ_ONCE(mglru_min_ttl_ms), cap);
+	cfg_ttl = READ_ONCE(mglru_min_ttl_ms);
+	ttl = min(cfg_ttl ? cfg_ttl : fallback_ms, cap);
 	if (pulsecore_framepulse_boost_active()) {
 		unsigned int extra = READ_ONCE(touch_ttl_boost_ms);
 
@@ -259,6 +256,9 @@ int pulsecore_mempulse_effective_swappiness(int base)
 		   READ_ONCE(current->signal->oom_score_adj) <= 200) {
 		sw = max(sw - 20, 20);
 	}
+	/* Keep 4 GB devices >= 60 so cold anon swaps to lz4kd ZRAM over eMMC code eviction. */
+	if (mp_total_ram_mb() < 6144UL && sw < 60)
+		sw = 60;
 	return clamp(sw, 0, 200);
 }
 EXPORT_SYMBOL_GPL(pulsecore_mempulse_effective_swappiness);
@@ -292,7 +292,7 @@ bool pulsecore_mempulse_task_is_protected(struct task_struct *task)
 		prot = true;
 
 	if (prot)
-		raw_cpu_inc(mp_oom_protections);
+		this_cpu_inc(mp_oom_protections);
 
 	return prot;
 }
@@ -310,6 +310,10 @@ bool pulsecore_mempulse_allow_proactive_compact(void)
 	    !READ_ONCE(compact_gate))
 		return true;
 
+	/* Allow proactive compaction on screen-off or sustained gaming thumb-hold. */
+	if (!pulsecore_screen_is_on() || pulsecore_framepulse_is_thumb_hold())
+		return true;
+
 	/* Never starve kcompactd under low-RAM/degraded fragmentation pressure. */
 	if (pulsecore_guard_is_degraded() ||
 	    (pc_is_low_ram() && pulsecore_memsched_pressure() >= 384))
@@ -318,7 +322,7 @@ bool pulsecore_mempulse_allow_proactive_compact(void)
 	if (pulsecore_framepulse_boost_active() ||
 	    pulsecore_thermflow_headroom() < (PC_FP_ONE / 2) ||
 	    pulsecore_guard_boost_scale() < PC_FP_ONE) {
-		raw_cpu_inc(mp_compact_deferred);
+		this_cpu_inc(mp_compact_deferred);
 		return false;
 	}
 	return true;
@@ -371,7 +375,7 @@ unsigned int pulsecore_mempulse_swap_cluster(struct task_struct *task,
 		     pulsecore_memsched_pressure() >= 512) && target > 1)
 			target = 1;
 		if (target > base_cluster) {
-			raw_cpu_inc(mp_swap_fg_boosted);
+			this_cpu_inc(mp_swap_fg_boosted);
 			return target;
 		}
 		return base_cluster;
@@ -382,7 +386,7 @@ unsigned int pulsecore_mempulse_swap_cluster(struct task_struct *task,
 	     pulsecore_memsched_pressure() >= 128 ||
 	     (pc_is_low_ram() && pulsecore_memsched_io_pressure() >= 192) ||
 	     pulsecore_profile() == PC_PROFILE_BATTERY)) {
-		raw_cpu_inc(mp_swap_bg_clamped);
+		this_cpu_inc(mp_swap_bg_clamped);
 		return 0;
 	}
 
@@ -404,6 +408,9 @@ unsigned long long pulsecore_mempulse_scale_slab_scan(unsigned long long delta,
 	    !READ_ONCE(slabshield_enabled) || delta <= 1 || priority < 6)
 		return delta;
 
+	if (!pulsecore_screen_is_on())
+		return delta;
+
 	if (pulsecore_guard_boost_scale() < PC_FP_ONE)
 		return delta;
 
@@ -411,9 +418,19 @@ unsigned long long pulsecore_mempulse_scale_slab_scan(unsigned long long delta,
 				pulsecore_memsched_io_pressure() >= 192))
 		return delta;
 
+	if (mp_total_ram_mb() < 6144UL) {
+		if (pulsecore_framepulse_boost_active() ||
+		    pulsecore_game_is_active()) {
+			this_cpu_inc(mp_slab_shielded);
+			return max_t(unsigned long long, delta >> 1, 1ULL);
+		}
+		return delta;
+	}
+
 	if (pulsecore_framepulse_boost_active() ||
+	    pulsecore_game_is_active() ||
 	    pulsecore_memsched_pressure() < 512) {
-		raw_cpu_inc(mp_slab_shielded);
+		this_cpu_inc(mp_slab_shielded);
 		return max_t(unsigned long long, delta >> 1, 1ULL);
 	}
 
@@ -505,40 +522,6 @@ MP_UINT_RW(swapflow_enabled, swapflow_enabled, 1)
 MP_UINT_RW(fg_swap_cluster, fg_swap_cluster, MP_SWAP_CLUSTER_MAX)
 MP_UINT_RW(slabshield_enabled, slabshield_enabled, 1)
 
-static ssize_t zram_comp_algo_show(struct kobject *k, struct kobj_attribute *a,
-				   char *buf)
-{
-	ssize_t ret;
-
-	mutex_lock(&mp_zram_lock);
-	ret = scnprintf(buf, PAGE_SIZE, "%s\n", zram_comp_algo);
-	mutex_unlock(&mp_zram_lock);
-	return ret;
-}
-static ssize_t zram_comp_algo_store(struct kobject *k, struct kobj_attribute *a,
-				    const char *buf, size_t count)
-{
-	static const char * const valid[] = {
-		"lzo", "lzo-rle", "lz4", "lz4hc", "lz4k", "lz4kd", "zstd",
-	};
-	char tmp[16];
-	int i;
-
-	if (sscanf(buf, "%15s", tmp) != 1)
-		return -EINVAL;
-	for (i = 0; i < ARRAY_SIZE(valid); i++) {
-		if (!strcmp(tmp, valid[i])) {
-			mutex_lock(&mp_zram_lock);
-			strlcpy(zram_comp_algo, tmp, sizeof(zram_comp_algo));
-			mutex_unlock(&mp_zram_lock);
-			return count;
-		}
-	}
-	return -EINVAL;
-}
-static struct kobj_attribute mp_attr_zram_comp =
-	__ATTR(zram_comp_algo, 0644, zram_comp_algo_show, zram_comp_algo_store);
-
 static ssize_t fg_chain_show(struct kobject *k, struct kobj_attribute *a,
 			     char *buf)
 {
@@ -602,7 +585,6 @@ static struct attribute *mp_attrs[] = {
 	&mp_attr_swapflow_enabled.attr,
 	&mp_attr_fg_swap_cluster.attr,
 	&mp_attr_slabshield_enabled.attr,
-	&mp_attr_zram_comp.attr,
 	&mp_attr_fg_chain.attr,
 	&mp_attr_stats.attr,
 	NULL,

@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0 */
 /*
- * PulseCore (v1.2.0) - internal shared types, profile table, telemetry, and
+ * PulseCore (v1.5.0) - internal shared types, profile table, telemetry, and
  * subsystem lifecycle. Internal to drivers/pulsecore/.
  */
 #ifndef _PULSECORE_INTERNAL_H
@@ -42,7 +42,6 @@ struct pc_profile_data {
 	unsigned int mp_touch_ttl_boost_ms;
 	unsigned int mp_fg_chain_depth;
 	unsigned int mp_fg_swap_cluster;
-	const char *mp_zram_comp;
 	/* MemSched */
 	unsigned int ms_penalty_scale;
 	bool ms_protect_fg_preempt;
@@ -85,15 +84,22 @@ extern struct kobject *pc_root_kobj;
 bool pc_running(void);
 bool pc_is_low_ram(void);
 void pc_static_kobj_release(struct kobject *kobj);
+void pulsecore_hw_bypass_sync(bool enable);
 
 #ifdef CONFIG_PULSECORE_THERMFLOW
 int __init thermflow_init(void);
 void thermflow_exit(void);
 int tf_telemetry_snprint(char *buf, size_t size);
+void pulsecore_thermflow_set_external_bypass(bool enable);
+int pulsecore_thermflow_gpu_temp_mc(void);
+void pulsecore_thermflow_on_screen_state(bool on);
 #else
 static inline int __init thermflow_init(void) { return 0; }
 static inline void thermflow_exit(void) { }
 static inline int tf_telemetry_snprint(char *buf, size_t size) { return 0; }
+static inline void pulsecore_thermflow_set_external_bypass(bool enable) { }
+static inline int pulsecore_thermflow_gpu_temp_mc(void) { return 0; }
+static inline void pulsecore_thermflow_on_screen_state(bool on) { }
 #endif
 
 #ifdef CONFIG_PULSECORE_MEMPULSE
@@ -127,10 +133,12 @@ static inline int ms_telemetry_snprint(char *buf, size_t size) { return 0; }
 int __init framepulse_init(void);
 void framepulse_exit(void);
 int fp_telemetry_snprint(char *buf, size_t size);
+void pulsecore_framepulse_on_screen_state(bool on);
 #else
 static inline int __init framepulse_init(void) { return 0; }
 static inline void framepulse_exit(void) { }
 static inline int fp_telemetry_snprint(char *buf, size_t size) { return 0; }
+static inline void pulsecore_framepulse_on_screen_state(bool on) { }
 #endif
 
 #ifdef CONFIG_PULSECORE_IOFLOW

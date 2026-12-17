@@ -1362,6 +1362,9 @@ void drm_crtc_vblank_off(struct drm_crtc *crtc)
 
 	/* Wait for any vblank work that's still executing to finish */
 	drm_vblank_flush_worker(vblank);
+
+	if (pipe == 0)
+		pulsecore_set_screen_state(false);
 }
 EXPORT_SYMBOL(drm_crtc_vblank_off);
 
@@ -1468,6 +1471,9 @@ void drm_crtc_vblank_on(struct drm_crtc *crtc)
 	if (atomic_read(&vblank->refcount) != 0 || drm_vblank_offdelay == 0)
 		drm_WARN_ON(dev, drm_vblank_enable(dev, pipe));
 	spin_unlock_irq(&dev->vbl_lock);
+
+	if (pipe == 0)
+		pulsecore_set_screen_state(true);
 }
 EXPORT_SYMBOL(drm_crtc_vblank_on);
 

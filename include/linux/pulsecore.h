@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0 */
 /*
- * PulseCore - public kernel hook API (v1.3.0 — "AudioShield / GPU-Sync")
+ * PulseCore - public kernel hook API (v1.5.0 — "Helix Tweaked")
  *
  * Seven coordinated, KMI-safe Android QoL subsystems + PulseGov CPU &
  * PulseGPU devfreq governors, with zero-overhead compile-time stubs:
@@ -20,7 +20,7 @@
 #include <linux/types.h>
 #include <linux/errno.h>
 
-#define PULSECORE_VERSION	"1.4.1"
+#define PULSECORE_VERSION	"1.5.0"
 
 struct task_struct;
 struct power_supply;
@@ -77,6 +77,14 @@ void pulsecore_get_gov_params(struct pulsecore_gov_params *out);
 void pulsecore_get_gpu_params(struct pulsecore_gpu_params *out);
 unsigned int pulsecore_profile_gen(void);
 
+/* SleepPulse display power state & GamePulse auto-gaming overlay */
+bool pulsecore_screen_is_on(void);
+void pulsecore_set_screen_state(bool on);
+bool pulsecore_game_is_active(void);
+void pulsecore_game_note_sample(unsigned int gpu_load_pct,
+				unsigned int feas_pressure,
+				bool has_3d_thread);
+
 /* Hardware Bypass Charging (Charge Separation) charger hook */
 typedef int (*pulsecore_bypass_cb_t)(void *data, bool enable);
 int pulsecore_register_bypass_charging_cb(pulsecore_bypass_cb_t cb, void *data);
@@ -128,6 +136,12 @@ static inline void pulsecore_get_gpu_params(struct pulsecore_gpu_params *out)
 	out->floor_pct = 30;
 }
 static inline unsigned int pulsecore_profile_gen(void) { return 0; }
+static inline bool pulsecore_screen_is_on(void) { return true; }
+static inline void pulsecore_set_screen_state(bool on) { }
+static inline bool pulsecore_game_is_active(void) { return false; }
+static inline void pulsecore_game_note_sample(unsigned int gpu_load_pct,
+					      unsigned int feas_pressure,
+					      bool has_3d_thread) { }
 typedef int (*pulsecore_bypass_cb_t)(void *data, bool enable);
 static inline int pulsecore_register_bypass_charging_cb(pulsecore_bypass_cb_t cb, void *data)
 {
@@ -158,6 +172,7 @@ typedef int (*pulsecore_ddr_scene_fn)(char *scenario);
 #ifdef CONFIG_DEVFREQ_GOV_PULSEGPU
 int pulsecore_pulsegpu_telemetry(char *buf, size_t size);
 bool pulsecore_pulsegpu_is_gpu_bound(void);
+unsigned int pulsecore_pulsegpu_load_pct(void);
 unsigned int pulsecore_pulsegpu_feas_pressure(void);
 void pulsecore_pulsegpu_register_ddr_ops(pulsecore_ddr_scene_fn req_fn,
 					 pulsecore_ddr_scene_fn exit_fn);
@@ -168,6 +183,7 @@ static inline int pulsecore_pulsegpu_telemetry(char *buf, size_t size)
 	return 0;
 }
 static inline bool pulsecore_pulsegpu_is_gpu_bound(void) { return false; }
+static inline unsigned int pulsecore_pulsegpu_load_pct(void) { return 0; }
 static inline unsigned int pulsecore_pulsegpu_feas_pressure(void) { return 0; }
 static inline void
 pulsecore_pulsegpu_register_ddr_ops(pulsecore_ddr_scene_fn req_fn,
@@ -248,7 +264,6 @@ s64 pulsecore_memsched_scale_wakeup_gran(struct task_struct *curr,
 unsigned long pulsecore_memsched_scale_sleep_thresh(struct task_struct *p,
 						    unsigned long thresh,
 						    unsigned long max_thresh);
-void pulsecore_memsched_on_memstall(void);
 void pulsecore_memsched_on_memstall_tick(void);
 int pulsecore_memsched_pressure(void);
 int pulsecore_memsched_io_pressure(void);
@@ -279,7 +294,6 @@ pulsecore_memsched_scale_sleep_thresh(struct task_struct *p,
 {
 	return thresh;
 }
-static inline void pulsecore_memsched_on_memstall(void) { }
 static inline void pulsecore_memsched_on_memstall_tick(void) { }
 static inline int pulsecore_memsched_pressure(void) { return 0; }
 static inline int pulsecore_memsched_io_pressure(void) { return 0; }
@@ -308,6 +322,8 @@ unsigned int pulsecore_framepulse_display_hz(void);
 bool pulsecore_framepulse_vblank_active(void);
 bool pulsecore_framepulse_boost_active(void);
 bool pulsecore_framepulse_launch_active(void);
+bool pulsecore_framepulse_3d_recent(void);
+bool pulsecore_framepulse_is_thumb_hold(void);
 bool pulsecore_is_render_thread(struct task_struct *p);
 bool pulsecore_is_audio_thread(struct task_struct *p);
 unsigned int pulsecore_framepulse_util_floor(void);
@@ -328,6 +344,8 @@ static inline unsigned int pulsecore_framepulse_display_hz(void) { return 0; }
 static inline bool pulsecore_framepulse_vblank_active(void) { return false; }
 static inline bool pulsecore_framepulse_boost_active(void) { return false; }
 static inline bool pulsecore_framepulse_launch_active(void) { return false; }
+static inline bool pulsecore_framepulse_3d_recent(void) { return false; }
+static inline bool pulsecore_framepulse_is_thumb_hold(void) { return false; }
 static inline bool pulsecore_is_render_thread(struct task_struct *p)
 {
 	return false;
@@ -415,7 +433,7 @@ pulsecore_binderpulse_cass_uclamp_min(struct task_struct *task)
 
 /* ---- PulseGuard (self-healing stability supervisor + panic blackbox) ---- */
 #ifdef CONFIG_PULSECORE_PULSEGUARD
-/* Returns 1024 (normal), 512 (guarded), or 0 (degraded -> shed boosts). */
+/* Returns 1024 (normal), 512 (guarded), 256 (degraded non-OOM), or 0 (OOM degraded). */
 unsigned int pulsecore_guard_boost_scale(void);
 bool pulsecore_guard_is_degraded(void);
 void pulsecore_guard_note_oom(void);

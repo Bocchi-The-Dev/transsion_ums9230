@@ -46,6 +46,7 @@ struct pgov_tunables {
 	unsigned int		big_knee_pct;
 	unsigned int		fg_floor_util;
 	unsigned int		synced_gen;
+	enum pulsecore_profile	synced_profile;
 	bool			user_override;
 };
 
@@ -106,7 +107,8 @@ static atomic_long_t pgov_last_kick_jiffies = ATOMIC_LONG_INIT(0);
 static DEFINE_MUTEX(pgov_global_lock);
 static struct pgov_tunables *pgov_global_tunables;
 
-static void pgov_load_profile_params(struct pgov_tunables *t, unsigned int gen)
+static void pgov_load_profile_params(struct pgov_tunables *t, unsigned int gen,
+				     enum pulsecore_profile prof)
 {
 	struct pulsecore_gov_params cfg;
 
@@ -119,6 +121,7 @@ static void pgov_load_profile_params(struct pgov_tunables *t, unsigned int gen)
 	WRITE_ONCE(t->big_knee_pct, cfg.big_knee_pct);
 	WRITE_ONCE(t->fg_floor_util, cfg.fg_floor_util);
 	WRITE_ONCE(t->user_override, false);
+	WRITE_ONCE(t->synced_profile, prof);
 	WRITE_ONCE(t->synced_gen, gen);
 }
 
@@ -126,8 +129,16 @@ static inline void pgov_sync_profile_if_needed(struct pgov_tunables *t)
 {
 	unsigned int gen = pulsecore_profile_gen();
 
-	if (unlikely(READ_ONCE(t->synced_gen) != gen))
-		pgov_load_profile_params(t, gen);
+	if (unlikely(READ_ONCE(t->synced_gen) != gen)) {
+		enum pulsecore_profile prof = pulsecore_profile();
+
+		if (READ_ONCE(t->user_override) &&
+		    READ_ONCE(t->synced_profile) == prof) {
+			WRITE_ONCE(t->synced_gen, gen);
+			return;
+		}
+		pgov_load_profile_params(t, gen, prof);
+	}
 }
 
 static inline unsigned int pgov_budget_scale(void)
@@ -215,6 +226,7 @@ static unsigned long pgov_get_util(struct pgov_cpu *pg_cpu, u64 time,
 	unsigned long max = arch_scale_cpu_capacity(pg_cpu->cpu);
 	unsigned long raw_util, util, floor_util = 0;
 	unsigned int budget = pgov_budget_scale();
+	bool screen_on = pulsecore_screen_is_on();
 	bool reflex = false;
 
 	pg_cpu->max = max;
@@ -226,11 +238,11 @@ static unsigned long pgov_get_util(struct pgov_cpu *pg_cpu, u64 time,
 	/*
 	 * 1. PulseLead: PELT acceleration derivative predictor.
 	 * Only evaluated on the updating CPU (is_self) over [1ms..16ms] windows
-	 * with du >= 16 so sibling cluster callbacks never clobber prev_util or
-	 * spam leads on 1-unit PELT jitter.
+	 * with du >= 32 so sibling cluster callbacks never clobber prev_util or
+	 * spam leads on 1-unit PELT jitter. Zeroed on screen-off (SleepPulse).
 	 */
 	if (is_self) {
-		if (rq->cfs.h_nr_running > 0 && budget > 0) {
+		if (screen_on && rq->cfs.h_nr_running > 0 && budget > 0) {
 			unsigned int gain = READ_ONCE(tun->slope_gain);
 			s64 dt = (s64)(time - pg_cpu->prev_util_time);
 
@@ -258,11 +270,24 @@ static unsigned long pgov_get_util(struct pgov_cpu *pg_cpu, u64 time,
 
 	/* 2. FramePulse + LaunchPulse + BinderPulse + active VIP/Top-App floor. */
 	if (rq->cfs.h_nr_running > 0) {
-		unsigned int fp_floor = pulsecore_framepulse_util_floor();
+		bool fg_or_vip = pg_cpu->curr_is_top || pg_cpu->curr_is_vip ||
+				 pg_cpu->curr_is_audio || pg_cpu->curr_bp_floor ||
+				 pulsecore_framepulse_launch_active();
+		unsigned int fp_floor = screen_on ?
+					pulsecore_framepulse_util_floor() : 0;
 		unsigned int bp_floor = pg_cpu->curr_bp_floor;
-		unsigned int pc_floor = max(fp_floor, bp_floor);
+		unsigned int pc_floor;
 
-		if (fp_floor || bp_floor || pg_cpu->curr_is_vip ||
+		if (!fg_or_vip)
+			fp_floor >>= 1;
+
+		pc_floor = max(fp_floor, bp_floor);
+
+		/*
+		 * ReflexRamp: granted for active FG/VIP/Binder/launch floors
+		 * and unconditionally for AudioShield (preserved on screen-off).
+		 */
+		if ((fg_or_vip && fp_floor) || bp_floor || pg_cpu->curr_is_vip ||
 		    pg_cpu->curr_is_audio)
 			reflex = true;
 
@@ -270,8 +295,9 @@ static unsigned long pgov_get_util(struct pgov_cpu *pg_cpu, u64 time,
 		 * Apply sustained fg_floor_util to active VIP render/game/IPC
 		 * threads unconditionally, and to generic top-app threads only
 		 * when actively loaded (raw_util >= 32) so idle wakeups rest.
+		 * Zeroed on screen-off (SleepPulse).
 		 */
-		if (budget > 0 &&
+		if (screen_on && budget > 0 &&
 		    (pg_cpu->curr_is_vip ||
 		     (pg_cpu->curr_is_top && raw_util >= PGOV_FG_ACTIVE_UTIL))) {
 			unsigned int fg_fl = (READ_ONCE(tun->fg_floor_util) *
@@ -409,7 +435,8 @@ static unsigned int pgov_get_next_freq(struct pgov_policy *pg_policy,
 	 * knee under FEAS GPU load or warming thermals to cruise at the
 	 * efficient 1536-1690 MHz sweet spot instead of unneeded 1950 MHz spikes.
 	 */
-	if (pg_policy->is_big_cluster && budget >= 512U) {
+	if (pg_policy->is_big_cluster && budget >= 512U &&
+	    pulsecore_screen_is_on()) {
 		unsigned int knee = clamp(READ_ONCE(tun->big_knee_pct), 40U, 95U);
 
 		if (feas > 0 && budget < 960U)
@@ -451,6 +478,9 @@ static bool pgov_should_commit(struct pgov_policy *pg_policy, u64 time,
 	s64 delta_ns = (s64)(time - pg_policy->last_freq_update_time);
 	s64 up_delay_ns = (s64)READ_ONCE(tun->up_rate_limit_us) * NSEC_PER_USEC;
 	s64 down_delay_ns = (s64)READ_ONCE(tun->down_rate_limit_us) * NSEC_PER_USEC;
+
+	if (!pulsecore_screen_is_on())
+		down_delay_ns >>= 1;
 
 	if (unlikely(delta_ns < 0))
 		delta_ns = 0;
@@ -686,7 +716,7 @@ void pulsecore_pulsegov_kick(unsigned int util_floor)
 		raw_f = clamp(raw_f, policy->min, policy->max);
 		target = cpufreq_driver_resolve_freq(policy, raw_f);
 
-		if (target > pg_policy->next_freq) {
+		if (target > pg_policy->next_freq || target > policy->cur) {
 			if (policy->fast_switch_enabled) {
 				if (cpufreq_this_cpu_can_update(policy)) {
 					unsigned int switched =
@@ -759,6 +789,8 @@ static ssize_t _name##_store(struct gov_attr_set *attr_set,		\
 	if (kstrtouint(buf, 0, &v) || v < _min || v > _max)		\
 		return -EINVAL;						\
 	WRITE_ONCE(t->_field, v);					\
+	WRITE_ONCE(t->synced_profile, pulsecore_profile());		\
+	WRITE_ONCE(t->synced_gen, pulsecore_profile_gen());		\
 	WRITE_ONCE(t->user_override, true);				\
 	return count;							\
 }									\
@@ -780,6 +812,8 @@ static ssize_t _name##_store(struct gov_attr_set *attr_set,		\
 	if (kstrtoint(buf, 0, &v) || v < _min || v > _max)		\
 		return -EINVAL;						\
 	WRITE_ONCE(t->_field, v);					\
+	WRITE_ONCE(t->synced_profile, pulsecore_profile());		\
+	WRITE_ONCE(t->synced_gen, pulsecore_profile_gen());		\
 	WRITE_ONCE(t->user_override, true);				\
 	return count;							\
 }									\
@@ -920,7 +954,8 @@ static int pgov_init(struct cpufreq_policy *policy)
 	if (!have_governor_per_policy())
 		pgov_global_tunables = tunables;
 
-	pgov_load_profile_params(tunables, pulsecore_profile_gen());
+	pgov_load_profile_params(tunables, pulsecore_profile_gen(),
+				 pulsecore_profile());
 
 	policy->governor_data = pg_policy;
 	pg_policy->tunables = tunables;

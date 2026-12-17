@@ -1,13 +1,13 @@
 /* SPDX-License-Identifier: GPL-2.0 */
 /*
- * ThermFlow + DualTherm + ThermalPredict (v1.2.0):
+ * ThermFlow + DualTherm + ThermalPredict (v1.5.0):
  * - Continuous thermal charge-current ramp, SOC cap with true hysteresis, and
- *   true hardware charge-bypass (governed strictly by Li-ion battery temp).
- * - DualTherm SoC+Battery Fusion: asynchronously monitors BOTH battery
- *   ("battery"/"sc27xx-fgu"/"bms") AND SoC die ("soc-thmzone"/"gpu-thmzone")
- *   via a deferrable power-efficient workqueue (zero idle CPU wakeups in deep
- *   sleep, 4 s fresh readings during active unplugged gaming).
- * - ThermalPredict: battery & SoC heating-slope derivatives glide CPU/GPU
+ *   unified hardware charge-bypass (governed strictly by Li-ion battery temp,
+ *   manual bypass, or gaming/ultra cap; never auto-triggered by GamePulse).
+ * - Dual-Zone Silicon Fusion: asynchronously monitors battery AND BOTH SoC
+ *   ("soc-thmzone") + GPU ("gpu-thmzone") dies, taking max(soc_mc, gpu_mc)
+ *   via a deferrable power-efficient workqueue with SleepPulse poll relaxation.
+ * - ThermalPredict: battery & silicon heating-slope derivatives glide CPU/GPU
  *   boost headroom smoothly ahead of Unisoc vendor thermald's 65/75 C cliffs.
  *
  * Locking safety:
@@ -36,10 +36,10 @@ static int temp_throttle_mc		= 41000;	/* 41.0 C: throttle floor */
 static int temp_cutoff_mc		= 45000;	/* 45.0 C: overtemp cutoff */
 static unsigned int hysteresis_mc	= 2000;		/*  2.0 C: recovery margin */
 
-/* SoC die headroom decision points (ahead of Unisoc 65/75 C passive trips). */
-static int soc_ramp_start_mc		= 56000;	/* 56.0 C (+3 C gaming = 59 C) */
-static int soc_throttle_mc		= 68000;	/* 68.0 C (+3 C gaming = 71 C) */
-static int soc_cutoff_mc		= 76000;	/* 76.0 C (+3 C gaming = 79 C) */
+/* SoC/GPU die headroom decision points (ahead of Unisoc 65/75 C passive trips). */
+static int soc_ramp_start_mc		= 54000;	/* 54.0 C (+3 C gaming = 57 C) */
+static int soc_throttle_mc		= 63000;	/* 63.0 C (+3 C gaming = 66 C) */
+static int soc_cutoff_mc		= 71000;	/* 71.0 C (+3 C gaming = 74 C) */
 
 static unsigned int max_current_ua	= 2000000;
 static unsigned int throttle_current_ua	= 1100000;
@@ -61,6 +61,7 @@ static atomic_t tf_state_temp_mc	= ATOMIC_INIT(25000);
 static atomic_t tf_peak_temp_mc		= ATOMIC_INIT(0);
 static atomic_t tf_temp_rate_mc		= ATOMIC_INIT(0); /* mC per 10s */
 static atomic_t tf_state_soc		= ATOMIC_INIT(50);
+static atomic_t tf_is_charging		= ATOMIC_INIT(0);
 static atomic_t tf_state_current	= ATOMIC_INIT(0);
 static atomic_t tf_state_active		= ATOMIC_INIT(0);
 static atomic64_t tf_clamped_writes	= ATOMIC64_INIT(0);
@@ -68,15 +69,18 @@ static atomic_long_t tf_last_poll_jiffies = ATOMIC_LONG_INIT(0);
 static int tf_prev_temp_mc		= 25000;
 static unsigned long tf_prev_temp_jiffies;
 
-/* Cached SoC die telemetry (DualTherm). */
+/* Cached SoC + GPU die telemetry (Dual-Zone DualTherm). */
 static atomic_t tf_soc_valid		= ATOMIC_INIT(0);
 static atomic_t tf_soc_temp_mc		= ATOMIC_INIT(35000);
 static atomic_t tf_soc_peak_mc		= ATOMIC_INIT(0);
 static atomic_t tf_soc_rate_mc		= ATOMIC_INIT(0); /* mC per 10s */
+static atomic_t tf_gpu_valid		= ATOMIC_INIT(0);
+static atomic_t tf_gpu_temp_mc		= ATOMIC_INIT(0);
 static int tf_prev_soc_mc		= 35000;
 static unsigned long tf_prev_soc_jiffies;
 #ifdef CONFIG_THERMAL
 static struct thermal_zone_device *tf_soc_tz;
+static struct thermal_zone_device *tf_gpu_tz;
 #endif
 
 enum tf_state {
@@ -100,11 +104,32 @@ static void tf_refresh_state_now(void)
 {
 	enum tf_state st;
 
-	if (!atomic_read(&tf_metrics_valid))
+	if (!atomic_read(&tf_enabled)) {
+		pulsecore_hw_bypass_sync(atomic_read(&tf_bypass_req) != 0);
 		return;
+	}
+
+	if (!atomic_read(&tf_metrics_valid)) {
+		bool want_bypass = atomic_read(&tf_bypass_req) != 0 ||
+				   pulsecore_profile() == PC_PROFILE_BYPASS;
+
+		pulsecore_hw_bypass_sync(want_bypass);
+		return;
+	}
 	tf_evaluate(atomic_read(&tf_state_temp_mc),
 		    (unsigned int)clamp(atomic_read(&tf_state_soc), 0, 100),
 		    &st);
+}
+
+void pulsecore_thermflow_set_external_bypass(bool enable)
+{
+	atomic_set(&tf_bypass_req, enable ? 1 : 0);
+	tf_refresh_state_now();
+}
+
+int pulsecore_thermflow_gpu_temp_mc(void)
+{
+	return atomic_read(&tf_gpu_valid) ? atomic_read(&tf_gpu_temp_mc) : 0;
 }
 
 static void tf_apply_profile(const struct pc_profile_data *cfg)
@@ -188,17 +213,20 @@ static void tf_poll_work_fn(struct work_struct *work)
 		"battery", "sc27xx-fgu", "bms",
 	};
 #ifdef CONFIG_THERMAL
-	static const char * const tz_names[] = {
-		"soc-thmzone", "gpu-thmzone", "cpu-thermal",
+	static const char * const soc_tz_names[] = {
+		"soc-thmzone", "cpu-thermal",
 	};
-	int soc_mc;
+	int soc_mc = 0, gpu_mc = 0;
+	bool have_soc = false, have_gpu = false;
 #endif
-	bool got_temp = false, got_soc = false;
+	bool got_temp = false, got_soc = false, got_status = false;
+	bool charging = false;
 	int temp_decidegc = 250;
 	int soc_pct = 50;
+	unsigned long poll_delay;
 	int i;
 
-	for (i = 0; i < ARRAY_SIZE(sources) && (!got_temp || !got_soc); i++) {
+	for (i = 0; i < ARRAY_SIZE(sources) && (!got_temp || !got_soc || !got_status); i++) {
 		struct power_supply *src = power_supply_get_by_name(sources[i]);
 		union power_supply_propval v;
 
@@ -228,9 +256,20 @@ static void tf_poll_work_fn(struct work_struct *work)
 			}
 		}
 
+		if (!got_status) {
+			v.intval = 0;
+			if (!power_supply_get_property(src, POWER_SUPPLY_PROP_STATUS, &v)) {
+				charging = (v.intval == POWER_SUPPLY_STATUS_CHARGING ||
+					    v.intval == POWER_SUPPLY_STATUS_FULL);
+				got_status = true;
+			}
+		}
+
 		power_supply_put(src);
 	}
 
+	if (got_status)
+		atomic_set(&tf_is_charging, charging ? 1 : 0);
 	if (got_temp)
 		tf_record_temp_mc(pulsecore_decidegc_to_mc(temp_decidegc));
 	if (got_soc)
@@ -242,9 +281,9 @@ static void tf_poll_work_fn(struct work_struct *work)
 
 #ifdef CONFIG_THERMAL
 	if (!tf_soc_tz) {
-		for (i = 0; i < ARRAY_SIZE(tz_names); i++) {
+		for (i = 0; i < ARRAY_SIZE(soc_tz_names); i++) {
 			struct thermal_zone_device *tz =
-				thermal_zone_get_zone_by_name(tz_names[i]);
+				thermal_zone_get_zone_by_name(soc_tz_names[i]);
 
 			if (!IS_ERR_OR_NULL(tz)) {
 				tf_soc_tz = tz;
@@ -252,15 +291,57 @@ static void tf_poll_work_fn(struct work_struct *work)
 			}
 		}
 	}
+	if (!tf_gpu_tz) {
+		struct thermal_zone_device *tz =
+			thermal_zone_get_zone_by_name("gpu-thmzone");
+
+		if (!IS_ERR_OR_NULL(tz))
+			tf_gpu_tz = tz;
+	}
 	if (tf_soc_tz && !thermal_zone_get_temp(tf_soc_tz, &soc_mc) &&
 	    soc_mc > -40000 && soc_mc < 130000)
+		have_soc = true;
+	if (tf_gpu_tz && !thermal_zone_get_temp(tf_gpu_tz, &gpu_mc) &&
+	    gpu_mc > -40000 && gpu_mc < 130000) {
+		atomic_set(&tf_gpu_temp_mc, gpu_mc);
+		atomic_set(&tf_gpu_valid, 1);
+		have_gpu = true;
+	}
+	if (have_soc && have_gpu)
+		tf_record_soc_temp_mc(max(soc_mc, gpu_mc));
+	else if (have_soc)
 		tf_record_soc_temp_mc(soc_mc);
+	else if (have_gpu)
+		tf_record_soc_temp_mc(gpu_mc);
 #endif
+
+	if (pulsecore_screen_is_on())
+		poll_delay = 4 * HZ;
+	else if (atomic_read(&tf_is_charging))
+		poll_delay = 10 * HZ;
+	else
+		poll_delay = 30 * HZ;
 
 	atomic_long_set(&tf_last_poll_jiffies, (long)jiffies);
 	if (atomic_read(&tf_active_wq))
 		queue_delayed_work(system_power_efficient_wq, &tf_poll_dwork,
-				   4 * HZ);
+				   poll_delay);
+}
+
+void pulsecore_thermflow_on_screen_state(bool on)
+{
+	if (!atomic_read(&tf_active_wq))
+		return;
+
+	if (on) {
+		mod_delayed_work(system_power_efficient_wq, &tf_poll_dwork, 0);
+	} else {
+		unsigned long delay = atomic_read(&tf_is_charging) ?
+				      (10 * HZ) : (30 * HZ);
+
+		mod_delayed_work(system_power_efficient_wq, &tf_poll_dwork,
+				 delay);
+	}
 }
 
 static void tf_schedule_refresh(unsigned long min_interval_jiffies)
@@ -289,7 +370,7 @@ static int tf_psy_notifier_cb(struct notifier_block *nb,
 	if (!strcmp(psy->desc->name, "battery") ||
 	    !strcmp(psy->desc->name, "sc27xx-fgu") ||
 	    !strcmp(psy->desc->name, "bms"))
-		tf_schedule_refresh(HZ);
+		tf_schedule_refresh(pulsecore_screen_is_on() ? HZ : (5 * HZ));
 
 	return NOTIFY_OK;
 }
@@ -342,7 +423,8 @@ unsigned int pulsecore_thermflow_headroom(void)
 		return PC_FP_ONE;
 
 	gaming_prof = (pulsecore_profile() == PC_PROFILE_GAMING ||
-		       pulsecore_profile() == PC_PROFILE_ULTRA);
+		       pulsecore_profile() == PC_PROFILE_ULTRA ||
+		       pulsecore_game_is_active());
 
 	if (atomic_read(&tf_metrics_valid)) {
 		int temp_mc = atomic_read(&tf_state_temp_mc);
@@ -402,6 +484,7 @@ static int tf_evaluate(int temp_mc, unsigned int battery_soc_pct,
 	unsigned int resume_pct = READ_ONCE(charge_resume_pct);
 	bool cap_enabled = atomic_read(&tf_charge_cap_en) && cap_pct < 100;
 	bool manual_bypass = atomic_read(&tf_bypass_req) != 0;
+	bool immediate_profile_bypass = (pulsecore_profile() == PC_PROFILE_BYPASS);
 	bool profile_bypass = atomic_read(&tf_hw_bypass_en) != 0;
 	int prev_state = atomic_read(&tf_state_active);
 	enum tf_state state;
@@ -420,8 +503,14 @@ static int tf_evaluate(int temp_mc, unsigned int battery_soc_pct,
 		goto out;
 	}
 
-	/* 2. Hardware charge bypass (immediate if requested, or at SOC cap). */
-	if (manual_bypass ||
+	/*
+	 * 2. Hardware charge bypass:
+	 *    - Immediate on manual bypass or PC_PROFILE_BYPASS (any SoC).
+	 *    - At/above charge_cap_pct on gaming/ultra (profile_bypass).
+	 *    - Auto-GamePulse leaves pc_state_profile unchanged, so it never
+	 *      triggers HW bypass on smooth/balanced profiles.
+	 */
+	if (manual_bypass || immediate_profile_bypass ||
 	    (profile_bypass &&
 	     (battery_soc_pct >= cap_pct ||
 	      (prev_state == TF_STATE_BYPASS && battery_soc_pct > resume_pct)))) {
@@ -462,6 +551,9 @@ static int tf_evaluate(int temp_mc, unsigned int battery_soc_pct,
 out:
 	atomic_set(&tf_state_active, state);
 	atomic_set(&tf_state_current, (int)limit_ua);
+	pulsecore_hw_bypass_sync(state == TF_STATE_BYPASS ||
+				 state == TF_STATE_CAP_HOLD ||
+				 state == TF_STATE_CUTOFF);
 	*out_state = state;
 	return (int)limit_ua;
 }
@@ -539,13 +631,14 @@ int tf_telemetry_snprint(char *buf, size_t size)
 		st = TF_STATE_CHARGE;
 
 	return scnprintf(buf, size,
-			 "tf_enabled=%d\ntf_state=%s\ntf_temp_mc=%d\ntf_peak_temp_mc=%d\ntf_temp_rate_mc=%d\ntf_soc_temp_mc=%d\ntf_soc_peak_mc=%d\ntf_soc=%d\ntf_current_ua=%d\ntf_headroom=%u\ntf_bypass=%d\ntf_cap=%d\ntf_clamped=%lld\n",
+			 "tf_enabled=%d\ntf_state=%s\ntf_temp_mc=%d\ntf_peak_temp_mc=%d\ntf_temp_rate_mc=%d\ntf_soc_temp_mc=%d\ntf_gpu_temp_mc=%d\ntf_soc_peak_mc=%d\ntf_soc=%d\ntf_current_ua=%d\ntf_headroom=%u\ntf_bypass=%d\ntf_cap=%d\ntf_clamped=%lld\n",
 			 atomic_read(&tf_enabled),
 			 tf_state_names[st],
 			 atomic_read(&tf_state_temp_mc),
 			 atomic_read(&tf_peak_temp_mc),
 			 atomic_read(&tf_temp_rate_mc),
 			 atomic_read(&tf_soc_valid) ? atomic_read(&tf_soc_temp_mc) : 0,
+			 pulsecore_thermflow_gpu_temp_mc(),
 			 atomic_read(&tf_soc_peak_mc),
 			 atomic_read(&tf_state_soc),
 			 atomic_read(&tf_state_current),
@@ -573,7 +666,7 @@ static ssize_t _name##_store(struct kobject *k, struct kobj_attribute *a, \
 static struct kobj_attribute tf_attr_##_name = __ATTR(_name, 0644,	\
 		_name##_show, _name##_store);
 
-#define TF_INT_RW(_name, _var, _min, _max)				\
+#define TF_TEMP_TRIP_RW(_name, _var, _min, _max, _lt_expr, _gt_expr, _refresh) \
 static ssize_t _name##_show(struct kobject *k, struct kobj_attribute *a, \
 			    char *buf)					\
 {									\
@@ -583,9 +676,13 @@ static ssize_t _name##_store(struct kobject *k, struct kobj_attribute *a, \
 			     const char *buf, size_t count)		\
 {									\
 	int v;								\
-	if (kstrtoint(buf, 0, &v) || v < _min || v > _max)		\
+	if (kstrtoint(buf, 0, &v) || v < (_min) || v > (_max))		\
+		return -EINVAL;						\
+	if (!(_lt_expr) || !(_gt_expr))					\
 		return -EINVAL;						\
 	WRITE_ONCE(_var, v);						\
+	if (_refresh)							\
+		tf_refresh_state_now();					\
 	return count;							\
 }									\
 static struct kobj_attribute tf_attr_##_name = __ATTR(_name, 0644,	\
@@ -615,11 +712,20 @@ TF_BOOL_RW(bypass, tf_bypass_req)
 TF_BOOL_RW(charge_cap_enabled, tf_charge_cap_en)
 TF_BOOL_RW(gsi_resilient_mode, tf_gsi_resilient)
 
-TF_INT_RW(temp_ramp_start_mc, temp_ramp_start_mc, 0, 60000)
-TF_INT_RW(temp_throttle_mc, temp_throttle_mc, 0, 65000)
-TF_INT_RW(temp_cutoff_mc, temp_cutoff_mc, 20000, 80000)
-TF_INT_RW(soc_ramp_start_mc, soc_ramp_start_mc, 35000, 85000)
-TF_INT_RW(soc_throttle_mc, soc_throttle_mc, 45000, 95000)
+TF_TEMP_TRIP_RW(temp_ramp_start_mc, temp_ramp_start_mc, 0, 60000,
+		v < READ_ONCE(temp_throttle_mc), true, true)
+TF_TEMP_TRIP_RW(temp_throttle_mc, temp_throttle_mc, 0, 65000,
+		v < READ_ONCE(temp_cutoff_mc),
+		v > READ_ONCE(temp_ramp_start_mc), true)
+TF_TEMP_TRIP_RW(temp_cutoff_mc, temp_cutoff_mc, 20000, 80000,
+		true, v > READ_ONCE(temp_throttle_mc), true)
+TF_TEMP_TRIP_RW(soc_ramp_start_mc, soc_ramp_start_mc, 35000, 85000,
+		v < READ_ONCE(soc_throttle_mc), true, false)
+TF_TEMP_TRIP_RW(soc_throttle_mc, soc_throttle_mc, 45000, 95000,
+		v < READ_ONCE(soc_cutoff_mc),
+		v > READ_ONCE(soc_ramp_start_mc), false)
+TF_TEMP_TRIP_RW(soc_cutoff_mc, soc_cutoff_mc, 55000, 100000,
+		true, v > READ_ONCE(soc_throttle_mc), false)
 TF_UINT_RW(hysteresis_mc, hysteresis_mc, 20000)
 TF_UINT_RW(max_current_ua, max_current_ua, 10000000)
 TF_UINT_RW(throttle_current_ua, throttle_current_ua, 10000000)
@@ -671,11 +777,12 @@ static ssize_t state_show(struct kobject *k, struct kobj_attribute *a,
 		st = TF_STATE_CHARGE;
 
 	return scnprintf(buf, PAGE_SIZE,
-			 "%s temp_mc=%d peak_mc=%d soc_mc=%d soc_peak_mc=%d soc=%d current_ua=%d headroom=%u cap=%d bypass=%d valid=%d clamped=%lld\n",
+			 "%s temp_mc=%d peak_mc=%d soc_mc=%d gpu_mc=%d soc_peak_mc=%d soc=%d current_ua=%d headroom=%u cap=%d bypass=%d valid=%d clamped=%lld\n",
 			 tf_state_names[st],
 			 atomic_read(&tf_state_temp_mc),
 			 atomic_read(&tf_peak_temp_mc),
 			 atomic_read(&tf_soc_valid) ? atomic_read(&tf_soc_temp_mc) : 0,
+			 pulsecore_thermflow_gpu_temp_mc(),
 			 atomic_read(&tf_soc_peak_mc),
 			 atomic_read(&tf_state_soc),
 			 atomic_read(&tf_state_current),
@@ -697,6 +804,7 @@ static struct attribute *tf_attrs[] = {
 	&tf_attr_temp_cutoff_mc.attr,
 	&tf_attr_soc_ramp_start_mc.attr,
 	&tf_attr_soc_throttle_mc.attr,
+	&tf_attr_soc_cutoff_mc.attr,
 	&tf_attr_hysteresis_mc.attr,
 	&tf_attr_max_current_ua.attr,
 	&tf_attr_throttle_current_ua.attr,
@@ -748,7 +856,9 @@ void thermflow_exit(void)
 	cancel_delayed_work_sync(&tf_poll_dwork);
 #ifdef CONFIG_THERMAL
 	tf_soc_tz = NULL;
+	tf_gpu_tz = NULL;
 #endif
+	pulsecore_hw_bypass_sync(false);
 	if (pc_subsystems[PC_SUBSYS_THERMFLOW].registered) {
 		kobject_put(&pc_subsystems[PC_SUBSYS_THERMFLOW].kobj);
 		pc_subsystems[PC_SUBSYS_THERMFLOW].registered = false;

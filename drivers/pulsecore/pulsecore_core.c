@@ -1,19 +1,25 @@
 /* SPDX-License-Identifier: GPL-2.0 */
 /*
- * PulseCore core (v1.2.0): /sys/kernel/pulsecore/ registry, live 6-profile
- * state machine (balanced, battery, smooth, bypass, gaming, ultra), unified
+ * PulseCore core (v1.5.0): /sys/kernel/pulsecore/ registry, live 6-profile
+ * state machine (balanced, battery, smooth, bypass, gaming, ultra), SleepPulse
+ * display state, GamePulse auto-gaming overlay, unified HW bypass charging,
  * CASS steering helpers, PulseGov & PulseGPU parameter sync, late_initcall
  * safe activation, Mali AXI QoS DT fixup, and unified single-syscall telemetry.
  */
 #define pr_fmt(fmt) KBUILD_MODNAME ": " fmt
 
 #include <linux/module.h>
+#include <linux/jiffies.h>
 #include <linux/kobject.h>
 #include <linux/mutex.h>
 #include <linux/of.h>
+#include <linux/ratelimit.h>
 #include <linux/slab.h>
+#include <linux/spinlock.h>
 #include <linux/string.h>
+#include <linux/suspend.h>
 #include <linux/sysfs.h>
+#include <linux/workqueue.h>
 #include "pulsecore_internal.h"
 
 MODULE_LICENSE("GPL");
@@ -25,9 +31,23 @@ MODULE_DESCRIPTION("PulseCore kernel QoL, governor & stability engine (v" PULSEC
 struct kobject *pc_root_kobj;
 /* Stay dormant during early boot until late_initcall finishes all subsystem init. */
 static atomic_t pc_state_enabled = ATOMIC_INIT(0);
-static atomic_t pc_state_profile = ATOMIC_INIT(PC_PROFILE_BALANCED);
+static atomic_t pc_state_profile = ATOMIC_INIT(PC_PROFILE_SMOOTH);
 static atomic_t pc_state_prof_gen = ATOMIC_INIT(1);
 static bool pc_low_ram_flag __read_mostly;
+
+/* SleepPulse display power state (1 = screen on, 0 = screen off). */
+static atomic_t pc_screen_on = ATOMIC_INIT(1);
+
+/* GamePulse automatic non-destructive gaming overlay state. */
+static atomic_t pc_auto_game_mode = ATOMIC_INIT(1);
+static atomic_t pc_game_active = ATOMIC_INIT(0);
+static DEFINE_SPINLOCK(pc_game_lock);
+static bool pc_game_3d_armed;
+static bool pc_game_feas_armed;
+static bool pc_game_quiet_armed;
+static unsigned long pc_game_3d_since;
+static unsigned long pc_game_feas_since;
+static unsigned long pc_game_quiet_since;
 
 bool pc_is_low_ram(void)
 {
@@ -37,6 +57,7 @@ bool pc_is_low_ram(void)
 /* Hardware Bypass Charging (Charge Separation) state */
 static DEFINE_MUTEX(pc_bypass_lock);
 static atomic_t pc_bypass_charging = ATOMIC_INIT(0);
+static atomic_t pc_bypass_want = ATOMIC_INIT(0);
 static pulsecore_bypass_cb_t pc_bypass_cb;
 static void *pc_bypass_data;
 
@@ -52,7 +73,6 @@ const struct pc_profile_data pc_profiles[PC_PROFILE_MAX] = {
 		.mp_touch_ttl_boost_ms	= 0,
 		.mp_fg_chain_depth	= 3,
 		.mp_fg_swap_cluster	= 2,
-		.mp_zram_comp		= "lz4kd",
 		.ms_penalty_scale	= 1024,
 		.ms_protect_fg_preempt	= true,
 		.ms_bg_little_contain	= true,
@@ -99,7 +119,6 @@ const struct pc_profile_data pc_profiles[PC_PROFILE_MAX] = {
 		.mp_touch_ttl_boost_ms	= 0,
 		.mp_fg_chain_depth	= 2,
 		.mp_fg_swap_cluster	= 1,
-		.mp_zram_comp		= "lzo-rle",
 		.ms_penalty_scale	= 1280,
 		.ms_protect_fg_preempt	= true,
 		.ms_bg_little_contain	= true,
@@ -146,7 +165,6 @@ const struct pc_profile_data pc_profiles[PC_PROFILE_MAX] = {
 		.mp_touch_ttl_boost_ms	= 0,
 		.mp_fg_chain_depth	= 3,
 		.mp_fg_swap_cluster	= 2,
-		.mp_zram_comp		= "lz4kd",
 		.ms_penalty_scale	= 1280,
 		.ms_protect_fg_preempt	= true,
 		.ms_bg_little_contain	= true,
@@ -193,7 +211,6 @@ const struct pc_profile_data pc_profiles[PC_PROFILE_MAX] = {
 		.mp_touch_ttl_boost_ms	= 0,
 		.mp_fg_chain_depth	= 3,
 		.mp_fg_swap_cluster	= 2,
-		.mp_zram_comp		= "lz4kd",
 		.ms_penalty_scale	= 1152,
 		.ms_protect_fg_preempt	= true,
 		.ms_bg_little_contain	= true,
@@ -240,7 +257,6 @@ const struct pc_profile_data pc_profiles[PC_PROFILE_MAX] = {
 		.mp_touch_ttl_boost_ms	= 0,
 		.mp_fg_chain_depth	= 1,
 		.mp_fg_swap_cluster	= 3,
-		.mp_zram_comp		= "lz4kd",
 		.ms_penalty_scale	= 1408,
 		.ms_protect_fg_preempt	= true,
 		.ms_bg_little_contain	= true,
@@ -262,10 +278,10 @@ const struct pc_profile_data pc_profiles[PC_PROFILE_MAX] = {
 		.pgov = {
 			.up_rate_limit_us	= 0,
 			.down_rate_limit_us	= 18000,
-			.big_margin		= 32,
+			.big_margin		= 28,
 			.little_margin		= 20,
 			.slope_gain		= 152,
-			.big_knee_pct		= 64,
+			.big_knee_pct		= 68,
 			.fg_floor_util		= 256,
 		},
 		.pgpu = {
@@ -287,7 +303,6 @@ const struct pc_profile_data pc_profiles[PC_PROFILE_MAX] = {
 		.mp_touch_ttl_boost_ms	= 0,
 		.mp_fg_chain_depth	= 1,
 		.mp_fg_swap_cluster	= 3,
-		.mp_zram_comp		= "lz4kd",
 		.ms_penalty_scale	= 1536,
 		.ms_protect_fg_preempt	= true,
 		.ms_bg_little_contain	= true,
@@ -309,10 +324,10 @@ const struct pc_profile_data pc_profiles[PC_PROFILE_MAX] = {
 		.pgov = {
 			.up_rate_limit_us	= 0,
 			.down_rate_limit_us	= 22000,
-			.big_margin		= 36,
+			.big_margin		= 32,
 			.little_margin		= 24,
 			.slope_gain		= 176,
-			.big_knee_pct		= 60,
+			.big_knee_pct		= 64,
 			.fg_floor_util		= 320,
 		},
 		.pgpu = {
@@ -376,7 +391,12 @@ void pulsecore_get_gov_params(struct pulsecore_gov_params *out)
 	if (!out)
 		return;
 	if (p < 0 || p >= PC_PROFILE_MAX)
-		p = PC_PROFILE_BALANCED;
+		p = PC_PROFILE_SMOOTH;
+	if (pulsecore_game_is_active() &&
+	    p != PC_PROFILE_BATTERY &&
+	    p != PC_PROFILE_GAMING &&
+	    p != PC_PROFILE_ULTRA)
+		p = PC_PROFILE_GAMING;
 	*out = pc_profiles[p].pgov;
 }
 EXPORT_SYMBOL_GPL(pulsecore_get_gov_params);
@@ -388,7 +408,12 @@ void pulsecore_get_gpu_params(struct pulsecore_gpu_params *out)
 	if (!out)
 		return;
 	if (p < 0 || p >= PC_PROFILE_MAX)
-		p = PC_PROFILE_BALANCED;
+		p = PC_PROFILE_SMOOTH;
+	if (pulsecore_game_is_active() &&
+	    p != PC_PROFILE_BATTERY &&
+	    p != PC_PROFILE_GAMING &&
+	    p != PC_PROFILE_ULTRA)
+		p = PC_PROFILE_GAMING;
 	*out = pc_profiles[p].pgpu;
 }
 EXPORT_SYMBOL_GPL(pulsecore_get_gpu_params);
@@ -399,21 +424,193 @@ unsigned int pulsecore_profile_gen(void)
 }
 EXPORT_SYMBOL_GPL(pulsecore_profile_gen);
 
+static void pc_game_force_exit(bool bump_gen)
+{
+	unsigned long flags;
+	bool was_active;
+
+	spin_lock_irqsave(&pc_game_lock, flags);
+	pc_game_3d_armed = false;
+	pc_game_feas_armed = false;
+	pc_game_quiet_armed = false;
+	was_active = atomic_xchg(&pc_game_active, 0) != 0;
+	if (was_active && bump_gen) {
+		smp_wmb();
+		atomic_inc(&pc_state_prof_gen);
+	}
+	spin_unlock_irqrestore(&pc_game_lock, flags);
+}
+
+bool pulsecore_screen_is_on(void)
+{
+	return atomic_read(&pc_screen_on) != 0;
+}
+EXPORT_SYMBOL_GPL(pulsecore_screen_is_on);
+
+void pulsecore_set_screen_state(bool on)
+{
+	int want = on ? 1 : 0;
+
+	if (atomic_xchg(&pc_screen_on, want) == want)
+		return;
+
+	if (!on)
+		pc_game_force_exit(true);
+
+	pulsecore_framepulse_on_screen_state(on);
+	pulsecore_thermflow_on_screen_state(on);
+}
+EXPORT_SYMBOL_GPL(pulsecore_set_screen_state);
+
+bool pulsecore_game_is_active(void)
+{
+	return pc_running() && atomic_read(&pc_game_active) != 0;
+}
+EXPORT_SYMBOL_GPL(pulsecore_game_is_active);
+
+void pulsecore_game_note_sample(unsigned int gpu_load_pct,
+				unsigned int feas_pressure,
+				bool has_3d_thread)
+{
+	enum pulsecore_profile prof = pulsecore_profile();
+	bool eligible = pc_running() &&
+			atomic_read(&pc_auto_game_mode) != 0 &&
+			pulsecore_screen_is_on() &&
+			prof != PC_PROFILE_BATTERY &&
+			prof != PC_PROFILE_GAMING &&
+			prof != PC_PROFILE_ULTRA;
+	unsigned long now = jiffies;
+	unsigned long flags;
+	bool changed = false;
+	bool entered = false;
+
+	if (!eligible) {
+		pc_game_force_exit(true);
+		return;
+	}
+
+	spin_lock_irqsave(&pc_game_lock, flags);
+	if (!atomic_read(&pc_game_active)) {
+		bool cond_3d = has_3d_thread && gpu_load_pct >= 35U;
+		bool cond_feas = feas_pressure >= 96U;
+		bool enter = false;
+
+		if (cond_3d) {
+			if (!pc_game_3d_armed) {
+				pc_game_3d_since = now;
+				pc_game_3d_armed = true;
+			} else if (time_after_eq(now, pc_game_3d_since +
+						 msecs_to_jiffies(1000))) {
+				enter = true;
+			}
+		} else {
+			pc_game_3d_armed = false;
+		}
+
+		if (cond_feas) {
+			if (!pc_game_feas_armed) {
+				pc_game_feas_since = now;
+				pc_game_feas_armed = true;
+			} else if (time_after_eq(now, pc_game_feas_since +
+						 msecs_to_jiffies(1500))) {
+				enter = true;
+			}
+		} else {
+			pc_game_feas_armed = false;
+		}
+
+		if (enter) {
+			atomic_set(&pc_game_active, 1);
+			pc_game_3d_armed = false;
+			pc_game_feas_armed = false;
+			pc_game_quiet_armed = false;
+			smp_wmb();
+			atomic_inc(&pc_state_prof_gen);
+			changed = true;
+			entered = true;
+		}
+	} else {
+		bool quiet = (gpu_load_pct < 20U && feas_pressure < 48U);
+
+		if (quiet) {
+			if (!pc_game_quiet_armed) {
+				pc_game_quiet_since = now;
+				pc_game_quiet_armed = true;
+			} else if (time_after_eq(now, pc_game_quiet_since +
+						 msecs_to_jiffies(5000))) {
+				atomic_set(&pc_game_active, 0);
+				pc_game_quiet_armed = false;
+				smp_wmb();
+				atomic_inc(&pc_state_prof_gen);
+				changed = true;
+				entered = false;
+			}
+		} else {
+			pc_game_quiet_armed = false;
+		}
+	}
+	spin_unlock_irqrestore(&pc_game_lock, flags);
+
+	if (changed)
+		pr_info("GamePulse %s (load=%u%% feas=%u 3d=%d)\n",
+			entered ? "active" : "inactive",
+			gpu_load_pct, feas_pressure, has_3d_thread ? 1 : 0);
+}
+EXPORT_SYMBOL_GPL(pulsecore_game_note_sample);
+
+static void pc_bypass_work_fn(struct work_struct *work)
+{
+	int want, cur, ret = 0;
+
+	mutex_lock(&pc_bypass_lock);
+	want = atomic_read(&pc_bypass_want);
+	cur = atomic_read(&pc_bypass_charging);
+	if (want != cur) {
+		if (pc_bypass_cb) {
+			atomic_set(&pc_bypass_charging, want);
+			ret = pc_bypass_cb(pc_bypass_data, want != 0);
+			if (ret) {
+				atomic_set(&pc_bypass_charging, cur);
+				pr_warn_ratelimited("hw bypass sync(%d) failed: %d\n",
+						    want, ret);
+			}
+		} else {
+			atomic_set(&pc_bypass_charging, want);
+		}
+	}
+	mutex_unlock(&pc_bypass_lock);
+}
+static DECLARE_WORK(pc_bypass_work, pc_bypass_work_fn);
+
+void pulsecore_hw_bypass_sync(bool enable)
+{
+	int want = enable ? 1 : 0;
+
+	if (atomic_xchg(&pc_bypass_want, want) == want &&
+	    atomic_read(&pc_bypass_charging) == want)
+		return;
+
+	queue_work(system_power_efficient_wq, &pc_bypass_work);
+}
+
 int pulsecore_register_bypass_charging_cb(pulsecore_bypass_cb_t cb, void *data)
 {
-	bool cur;
+	int ret = 0;
 
 	if (!cb)
 		return -EINVAL;
 	mutex_lock(&pc_bypass_lock);
 	pc_bypass_cb = cb;
 	pc_bypass_data = data;
-	cur = atomic_read(&pc_bypass_charging) != 0;
+	if (atomic_read(&pc_bypass_want)) {
+		atomic_set(&pc_bypass_charging, 1);
+		ret = cb(data, true);
+		if (ret)
+			atomic_set(&pc_bypass_charging, 0);
+	}
 	mutex_unlock(&pc_bypass_lock);
 
-	if (cur)
-		cb(data, true);
-	return 0;
+	return ret;
 }
 EXPORT_SYMBOL_GPL(pulsecore_register_bypass_charging_cb);
 
@@ -494,6 +691,8 @@ static ssize_t enabled_store(struct kobject *kobj, struct kobj_attribute *a,
 	if (kstrtobool(buf, &val))
 		return -EINVAL;
 	atomic_set(&pc_state_enabled, val ? 1 : 0);
+	if (!val)
+		pc_game_force_exit(true);
 	return count;
 }
 
@@ -514,6 +713,10 @@ static ssize_t profile_store(struct kobject *kobj, struct kobj_attribute *a,
 		if (strlen(pc_profile_names[i]) == len &&
 		    !strncmp(buf, pc_profile_names[i], len)) {
 			atomic_set(&pc_state_profile, i);
+			if (i == PC_PROFILE_BATTERY ||
+			    i == PC_PROFILE_GAMING ||
+			    i == PC_PROFILE_ULTRA)
+				pc_game_force_exit(false);
 			pc_apply_profile_all((enum pulsecore_profile)i);
 			pr_info("profile set to %s\n", pc_profile_names[i]);
 			return count;
@@ -547,32 +750,81 @@ static ssize_t bypass_charging_store(struct kobject *kobj,
 				     const char *buf, size_t count)
 {
 	bool val;
-	int ret = 0;
+	int prev, ret = 0;
 
 	if (kstrtobool(buf, &val))
 		return -EINVAL;
 
 	mutex_lock(&pc_bypass_lock);
+	prev = atomic_read(&pc_bypass_charging);
+	atomic_set(&pc_bypass_want, val ? 1 : 0);
 	atomic_set(&pc_bypass_charging, val ? 1 : 0);
-	if (pc_bypass_cb)
+	if (pc_bypass_cb) {
 		ret = pc_bypass_cb(pc_bypass_data, val);
+		if (ret) {
+			atomic_set(&pc_bypass_charging, prev);
+			atomic_set(&pc_bypass_want, prev);
+		}
+	}
 	mutex_unlock(&pc_bypass_lock);
 
 	if (ret)
 		return ret;
+	pulsecore_thermflow_set_external_bypass(val);
 	pr_info("hardware bypass_charging set to %d\n", val ? 1 : 0);
 	return count;
+}
+
+static ssize_t screen_on_show(struct kobject *kobj, struct kobj_attribute *a,
+			      char *buf)
+{
+	return scnprintf(buf, PAGE_SIZE, "%d\n",
+			 pulsecore_screen_is_on() ? 1 : 0);
+}
+
+static ssize_t auto_game_mode_show(struct kobject *kobj,
+				   struct kobj_attribute *a, char *buf)
+{
+	return scnprintf(buf, PAGE_SIZE, "%d\n",
+			 atomic_read(&pc_auto_game_mode) ? 1 : 0);
+}
+
+static ssize_t auto_game_mode_store(struct kobject *kobj,
+				    struct kobj_attribute *a,
+				    const char *buf, size_t count)
+{
+	bool val;
+
+	if (kstrtobool(buf, &val))
+		return -EINVAL;
+	atomic_set(&pc_auto_game_mode, val ? 1 : 0);
+	if (!val)
+		pc_game_force_exit(true);
+	return count;
+}
+
+static ssize_t game_active_show(struct kobject *kobj, struct kobj_attribute *a,
+				char *buf)
+{
+	return scnprintf(buf, PAGE_SIZE, "%d\n",
+			 pulsecore_game_is_active() ? 1 : 0);
 }
 
 static ssize_t status_show(struct kobject *kobj, struct kobj_attribute *a,
 			   char *buf)
 {
+	int hw_bypass = atomic_read(&pc_bypass_charging) ? 1 : 0;
+
 	return scnprintf(buf, PAGE_SIZE,
-			"enabled=%d profile=%s version=%s bypass_charging=%d subsys=%d%d%d%d%d%d%d\n",
+			"enabled=%d profile=%s version=%s bypass_charging=%d screen_on=%d game_active=%d gpu_temp_mc=%d hw_bypass=%d subsys=%d%d%d%d%d%d%d\n",
 			pc_running() ? 1 : 0,
 			pulsecore_profile_name(pulsecore_profile()),
 			PULSECORE_VERSION,
-			atomic_read(&pc_bypass_charging) ? 1 : 0,
+			hw_bypass,
+			pulsecore_screen_is_on() ? 1 : 0,
+			pulsecore_game_is_active() ? 1 : 0,
+			pulsecore_thermflow_gpu_temp_mc(),
+			hw_bypass,
 			pc_subsystems[PC_SUBSYS_THERMFLOW].registered ? 1 : 0,
 			pc_subsystems[PC_SUBSYS_MEMPULSE].registered ? 1 : 0,
 			pc_subsystems[PC_SUBSYS_MEMSCHED].registered ? 1 : 0,
@@ -588,10 +840,14 @@ static ssize_t telemetry_show(struct kobject *kobj, struct kobj_attribute *a,
 	ssize_t len = 0;
 
 	len += scnprintf(buf + len, PAGE_SIZE - len,
-			 "version=%s\nenabled=%d\nprofile=%s\n",
+			 "version=%s\nenabled=%d\nprofile=%s\nscreen_on=%d\nauto_game_mode=%d\ngame_active=%d\nhw_bypass=%d\n",
 			 PULSECORE_VERSION,
 			 pc_running() ? 1 : 0,
-			 pulsecore_profile_name(pulsecore_profile()));
+			 pulsecore_profile_name(pulsecore_profile()),
+			 pulsecore_screen_is_on() ? 1 : 0,
+			 atomic_read(&pc_auto_game_mode) ? 1 : 0,
+			 pulsecore_game_is_active() ? 1 : 0,
+			 atomic_read(&pc_bypass_charging) ? 1 : 0);
 	len += tf_telemetry_snprint(buf + len, PAGE_SIZE - len);
 	len += mp_telemetry_snprint(buf + len, PAGE_SIZE - len);
 	len += ms_telemetry_snprint(buf + len, PAGE_SIZE - len);
@@ -612,6 +868,10 @@ static struct kobj_attribute pc_attr_profile = __ATTR(profile, 0644,
 static struct kobj_attribute pc_attr_available = __ATTR_RO(available_profiles);
 static struct kobj_attribute pc_attr_bypass_chg = __ATTR(bypass_charging, 0644,
 			bypass_charging_show, bypass_charging_store);
+static struct kobj_attribute pc_attr_screen_on = __ATTR_RO(screen_on);
+static struct kobj_attribute pc_attr_auto_game = __ATTR(auto_game_mode, 0644,
+			auto_game_mode_show, auto_game_mode_store);
+static struct kobj_attribute pc_attr_game_active = __ATTR_RO(game_active);
 static struct kobj_attribute pc_attr_status = __ATTR_RO(status);
 static struct kobj_attribute pc_attr_telemetry = __ATTR_RO(telemetry);
 
@@ -621,11 +881,37 @@ static struct attribute *pc_root_attrs[] = {
 	&pc_attr_profile.attr,
 	&pc_attr_available.attr,
 	&pc_attr_bypass_chg.attr,
+	&pc_attr_screen_on.attr,
+	&pc_attr_auto_game.attr,
+	&pc_attr_game_active.attr,
 	&pc_attr_status.attr,
 	&pc_attr_telemetry.attr,
 	NULL,
 };
 ATTRIBUTE_GROUPS(pc_root);
+
+#ifdef CONFIG_PM_SLEEP
+static int pc_pm_notifier_cb(struct notifier_block *nb,
+			     unsigned long action, void *data)
+{
+	switch (action) {
+	case PM_SUSPEND_PREPARE:
+		pulsecore_set_screen_state(false);
+		break;
+	case PM_POST_SUSPEND:
+		pulsecore_set_screen_state(true);
+		break;
+	default:
+		break;
+	}
+	return NOTIFY_DONE;
+}
+
+static struct notifier_block pc_pm_nb = {
+	.notifier_call = pc_pm_notifier_cb,
+};
+static bool pc_pm_nb_registered;
+#endif
 
 static int __init pulsecore_core_init(void)
 {
@@ -673,6 +959,10 @@ static int __init pulsecore_core_init(void)
 		goto err_pg;
 
 	pc_apply_profile_all(pulsecore_profile());
+#ifdef CONFIG_PM_SLEEP
+	if (!register_pm_notifier(&pc_pm_nb))
+		pc_pm_nb_registered = true;
+#endif
 	smp_wmb();
 	atomic_set(&pc_state_enabled, 1);
 
@@ -706,6 +996,13 @@ static void __exit pulsecore_core_exit(void)
 	atomic_set(&pc_state_enabled, 0);
 	smp_mb();
 
+#ifdef CONFIG_PM_SLEEP
+	if (pc_pm_nb_registered) {
+		unregister_pm_notifier(&pc_pm_nb);
+		pc_pm_nb_registered = false;
+	}
+#endif
+
 	pulseguard_exit();
 	binderpulse_exit();
 	ioflow_exit();
@@ -713,6 +1010,7 @@ static void __exit pulsecore_core_exit(void)
 	memsched_exit();
 	mempulse_exit();
 	thermflow_exit();
+	flush_work(&pc_bypass_work);
 	if (pc_root_kobj) {
 		sysfs_remove_groups(pc_root_kobj, pc_root_groups);
 		kobject_put(pc_root_kobj);
