@@ -134,6 +134,23 @@ static bool rotation_enable;
 /* after system start 30s, start rotation feature.*/
 static struct timer_list rotation_timer;
 
+static inline bool rotation_protects_fg(struct task_struct *src,
+					struct task_struct *dst)
+{
+	int src_adj, dst_adj;
+
+	if (!src || !dst || !src->signal || !dst->signal)
+		return false;
+	if ((src->flags & (PF_KTHREAD | PF_EXITING)) ||
+	    (dst->flags & (PF_KTHREAD | PF_EXITING)))
+		return false;
+
+	src_adj = READ_ONCE(src->signal->oom_score_adj);
+	dst_adj = READ_ONCE(dst->signal->oom_score_adj);
+
+	return dst_adj <= 0 && src_adj > 0;
+}
+
 /* core function */
 static void check_for_task_rotation(struct rq *src_rq)
 {
@@ -219,7 +236,8 @@ static void check_for_task_rotation(struct rq *src_rq)
 	if (is_fair_task(dst_rq->curr) &&
 		!src_rq->active_balance && !dst_rq->active_balance &&
 		cpumask_test_cpu(dst_cpu, src_rq->curr->cpus_ptr) &&
-		cpumask_test_cpu(src_cpu, dst_rq->curr->cpus_ptr)
+		cpumask_test_cpu(src_cpu, dst_rq->curr->cpus_ptr) &&
+		!rotation_protects_fg(src_rq->curr, dst_rq->curr)
 #ifdef CONFIG_PULSECORE
 		&& !pulsecore_cass_prefer_little(src_rq->curr)
 		&& !pulsecore_is_render_thread(dst_rq->curr)
@@ -608,7 +626,8 @@ static int walt_find_energy_efficient_cpu(struct task_struct *p, int prev_cpu, i
 		if (pc_uc > uclamp_util)
 			uclamp_util = pc_uc;
 		if (pc_vip || pc_uc > 0) {
-			latency_sensitive = true;
+			if (pc_vip || pc_uc >= 544)
+				latency_sensitive = true;
 			boosted = true;
 			blocked = false;
 		} else if (!boosted && pulsecore_cass_prefer_little(p)) {
@@ -635,7 +654,7 @@ static int walt_find_energy_efficient_cpu(struct task_struct *p, int prev_cpu, i
 			goto unlock;
 		}
 
-		if (is_max_capacity_cpu(prev_cpu) && is_idle_cpu(cpu)) {
+		if (is_max_capacity_cpu(prev_cpu) && is_idle_cpu(prev_cpu)) {
 			target = prev_cpu;
 			goto unlock;
 		}
@@ -651,9 +670,12 @@ static int walt_find_energy_efficient_cpu(struct task_struct *p, int prev_cpu, i
 
 	for (; pd; pd = pd->next) {
 		unsigned long cur_delta = ULONG_MAX, spare_cap, max_spare_cap = 0;
+		unsigned long blocked_max_spare = 0;
+		unsigned int blocked_min_lat = UINT_MAX;
 		bool compute_prev_delta = false;
 		unsigned long base_energy_pd;
 		int max_spare_cap_cpu = -1;
+		int blocked_idle_cpu = -1, blocked_best_cpu = -1;
 
 		cpumask_and(&cpus, perf_domain_span(pd), cpu_active_mask);
 		cpumask_andnot(&cpus, &cpus, cpu_halt_mask);
@@ -702,8 +724,20 @@ static int walt_find_energy_efficient_cpu(struct task_struct *p, int prev_cpu, i
 				continue;
 
 			if (blocked && is_min_capacity_cpu(cpu)) {
-				target = cpu;
-				goto unlock;
+				if (pdc[cpu].is_idle) {
+					if (blocked_idle_cpu < 0 ||
+					    idle_exit_latency < blocked_min_lat ||
+					    (idle_exit_latency == blocked_min_lat &&
+					     cpu == prev_cpu)) {
+						blocked_idle_cpu = cpu;
+						blocked_min_lat = idle_exit_latency;
+					}
+				} else if (blocked_best_cpu < 0 ||
+					   spare_cap > blocked_max_spare) {
+					blocked_best_cpu = cpu;
+					blocked_max_spare = spare_cap;
+				}
+				continue;
 			}
 
 			if (!latency_sensitive && cpu == prev_cpu) {
@@ -744,6 +778,12 @@ static int walt_find_energy_efficient_cpu(struct task_struct *p, int prev_cpu, i
 				max_spare_cap_ls = spare_cap;
 				max_spare_cap_cpu_ls = cpu;
 			}
+		}
+
+		if (blocked_idle_cpu >= 0 || blocked_best_cpu >= 0) {
+			target = blocked_idle_cpu >= 0 ?
+				 blocked_idle_cpu : blocked_best_cpu;
+			goto unlock;
 		}
 
 		if (latency_sensitive ||

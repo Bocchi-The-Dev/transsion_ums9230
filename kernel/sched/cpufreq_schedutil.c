@@ -59,6 +59,12 @@ struct sugov_cpu {
 	unsigned long		bw_dl;
 	unsigned long		max;
 
+#if defined(CONFIG_PULSECORE_BINDERPULSE) || defined(CONFIG_PULSECORE_IOFLOW)
+	/* Cached under local rq->lock (safe to read from sibling CPUs). */
+	bool			curr_is_top;
+	unsigned int		curr_bp_floor;
+#endif
+
 	/* The field below is for single-CPU policies only: */
 #ifdef CONFIG_NO_HZ_COMMON
 	unsigned long		saved_idle_calls;
@@ -177,6 +183,45 @@ static unsigned int get_next_freq(struct sugov_policy *sg_policy,
 	return cpufreq_driver_resolve_freq(policy, freq);
 }
 
+#if defined(CONFIG_PULSECORE_BINDERPULSE) || defined(CONFIG_PULSECORE_IOFLOW)
+static inline bool sugov_task_is_top_app(struct task_struct *p)
+{
+	if (!p || (p->flags & (PF_KTHREAD | PF_EXITING)))
+		return false;
+	if (p->policy == SCHED_BATCH || p->policy == SCHED_IDLE)
+		return false;
+	if (task_nice(p) >= 5)
+		return false;
+	return likely(p->signal) && READ_ONCE(p->signal->oom_score_adj) == 0;
+}
+
+/*
+ * Must ONLY be called on the local updating CPU whose rq->lock is held.
+ * Caches task classification so sibling CPUs never dereference remote rq->curr.
+ */
+static inline void sugov_update_local_meta(struct sugov_cpu *sg_cpu)
+{
+	struct rq *rq = cpu_rq(sg_cpu->cpu);
+	struct task_struct *curr = rq->curr;
+
+	if (rq->cfs.h_nr_running > 0 && curr &&
+	    !(curr->flags & (PF_KTHREAD | PF_EXITING))) {
+		bool is_vip = pulsecore_is_render_thread(curr) ||
+			      pulsecore_binderpulse_is_vip(curr);
+
+		WRITE_ONCE(sg_cpu->curr_is_top,
+			   is_vip || sugov_task_is_top_app(curr));
+		WRITE_ONCE(sg_cpu->curr_bp_floor,
+			   pulsecore_binderpulse_util_floor(curr));
+	} else {
+		WRITE_ONCE(sg_cpu->curr_is_top, false);
+		WRITE_ONCE(sg_cpu->curr_bp_floor, 0);
+	}
+}
+#else
+static inline void sugov_update_local_meta(struct sugov_cpu *sg_cpu) {}
+#endif
+
 static void sugov_get_util(struct sugov_cpu *sg_cpu)
 {
 	struct rq *rq = cpu_rq(sg_cpu->cpu);
@@ -189,8 +234,11 @@ static void sugov_get_util(struct sugov_cpu *sg_cpu)
 #if defined(CONFIG_PULSECORE_FRAMEPULSE) || defined(CONFIG_PULSECORE_BINDERPULSE)
 	if (rq->cfs.h_nr_running > 0) {
 		unsigned int pc_floor = pulsecore_framepulse_util_floor();
-		unsigned int bp_floor = pulsecore_binderpulse_util_floor(rq->curr);
+		unsigned int bp_floor = 0;
 
+#ifdef CONFIG_PULSECORE_BINDERPULSE
+		bp_floor = READ_ONCE(sg_cpu->curr_bp_floor);
+#endif
 		if (bp_floor > pc_floor)
 			pc_floor = bp_floor;
 		if (pc_floor) {
@@ -290,7 +338,7 @@ static void sugov_iowait_boost(struct sugov_cpu *sg_cpu, u64 time,
  * This mechanism is designed to boost high frequently IO waiting tasks, while
  * being more conservative on tasks which does sporadic IO operations.
  */
-static void sugov_iowait_apply(struct sugov_cpu *sg_cpu, u64 time)
+static void sugov_iowait_apply(struct sugov_cpu *sg_cpu, u64 time, bool is_self)
 {
 	unsigned long boost;
 
@@ -322,8 +370,11 @@ static void sugov_iowait_apply(struct sugov_cpu *sg_cpu, u64 time)
 	boost = (sg_cpu->iowait_boost * sg_cpu->max) >> SCHED_CAPACITY_SHIFT;
 	boost = uclamp_rq_util_with(cpu_rq(sg_cpu->cpu), boost, NULL);
 #ifdef CONFIG_PULSECORE_IOFLOW
-	boost = pulsecore_ioflow_cap_iowait_boost(cpu_rq(sg_cpu->cpu)->curr,
-						  boost, sg_cpu->max);
+	if (is_self)
+		boost = pulsecore_ioflow_cap_iowait_boost(cpu_rq(sg_cpu->cpu)->curr,
+							  boost, sg_cpu->max);
+	else if (!READ_ONCE(sg_cpu->curr_is_top) && !pulsecore_framepulse_boost_active())
+		boost = min(boost, sg_cpu->max >> 2);
 #endif
 	if (sg_cpu->util < boost)
 		sg_cpu->util = boost;
@@ -355,6 +406,7 @@ static inline void ignore_dl_rate_limit(struct sugov_cpu *sg_cpu)
 static inline bool sugov_update_single_common(struct sugov_cpu *sg_cpu,
 					      u64 time, unsigned int flags)
 {
+	sugov_update_local_meta(sg_cpu);
 	sugov_iowait_boost(sg_cpu, time, flags);
 	sg_cpu->last_update = time;
 
@@ -364,7 +416,7 @@ static inline bool sugov_update_single_common(struct sugov_cpu *sg_cpu,
 		return false;
 
 	sugov_get_util(sg_cpu);
-	sugov_iowait_apply(sg_cpu, time);
+	sugov_iowait_apply(sg_cpu, time, true);
 
 	return true;
 }
@@ -451,9 +503,10 @@ static unsigned int sugov_next_freq_shared(struct sugov_cpu *sg_cpu, u64 time)
 	for_each_cpu(j, policy->cpus) {
 		struct sugov_cpu *j_sg_cpu = &per_cpu(sugov_cpu, j);
 		unsigned long j_util, j_max;
+		bool is_self = (j_sg_cpu == sg_cpu);
 
 		sugov_get_util(j_sg_cpu);
-		sugov_iowait_apply(j_sg_cpu, time);
+		sugov_iowait_apply(j_sg_cpu, time, is_self);
 		j_util = j_sg_cpu->util;
 		j_max = j_sg_cpu->max;
 
@@ -475,6 +528,7 @@ sugov_update_shared(struct update_util_data *hook, u64 time, unsigned int flags)
 
 	raw_spin_lock(&sg_policy->update_lock);
 
+	sugov_update_local_meta(sg_cpu);
 	sugov_iowait_boost(sg_cpu, time, flags);
 	sg_cpu->last_update = time;
 

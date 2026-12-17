@@ -797,12 +797,14 @@ static ssize_t store_scaling_governor(struct cpufreq_policy *policy,
 
 #if defined(CONFIG_PULSECORE) && defined(CONFIG_CPU_FREQ_GOV_PULSEGOV)
 	/*
-	 * Vendor init.rc / PowerHAL scripts write "schedutil" at boot_completed
-	 * because 5.15 keeps schedutil built-in for CONFIG_UCLAMP_TASK_GROUP.
+	 * Vendor init.rc / PowerHAL scripts write "schedutil" or "uscfreq" at
+	 * boot_completed because 5.15 keeps schedutil built-in for
+	 * CONFIG_UCLAMP_TASK_GROUP and Unisoc ships uscfreq as a module.
 	 * Keep pulsegov active whenever PulseCore is enabled; disabling PulseCore
 	 * or selecting any other governor (performance/powersave/etc.) works normally.
 	 */
-	if (pulsecore_enabled() && !strcmp(str_governor, "schedutil"))
+	if (pulsecore_enabled() &&
+	    (!strcmp(str_governor, "schedutil") || !strcmp(str_governor, "uscfreq")))
 		strscpy(str_governor, "pulsegov", sizeof(str_governor));
 #endif
 

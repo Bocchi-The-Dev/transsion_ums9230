@@ -413,7 +413,7 @@ static void sprd_cpufreq_temp_work_func(struct work_struct *work)
 		cluster->cpu_tz = thermal_zone_get_zone_by_name(cluster->tz_name);
 		if (IS_ERR_OR_NULL(cluster->cpu_tz)) {
 			pr_warn("failed to get cluster %u thmzone\n", cluster->id);
-			queue_delayed_work(system_highpri_wq, &cluster->temp_work,
+			queue_delayed_work(system_power_efficient_wq, &cluster->temp_work,
 					   msecs_to_jiffies(DVFS_TEMP_UPDATE_MS));
 			return;
 		}
@@ -424,7 +424,7 @@ static void sprd_cpufreq_temp_work_func(struct work_struct *work)
 	ret = thermal_zone_get_temp(cluster->cpu_tz, &temp);
 	if (ret) {
 		pr_warn("failed to get the cluster %u temp of cpu thmzone\n", cluster->id);
-		queue_delayed_work(system_highpri_wq, &cluster->temp_work,
+		queue_delayed_work(system_power_efficient_wq, &cluster->temp_work,
 				   msecs_to_jiffies(DVFS_TEMP_UPDATE_MS));
 		return;
 	}
@@ -434,7 +434,7 @@ static void sprd_cpufreq_temp_work_func(struct work_struct *work)
 		pr_info("cluster[%u] update max freq[%u] by temp[%d]\n",
 			cluster->id, freq, temp);
 
-	queue_delayed_work(system_highpri_wq, &cluster->temp_work,
+	queue_delayed_work(system_power_efficient_wq, &cluster->temp_work,
 			   msecs_to_jiffies(DVFS_TEMP_UPDATE_MS));
 }
 
@@ -513,7 +513,7 @@ static int sprd_cpufreq_init(struct cpufreq_policy *policy)
 			goto unlock_ret;
 		}
 
-		queue_delayed_work(system_highpri_wq, &cluster->temp_work,
+		queue_delayed_work(system_power_efficient_wq, &cluster->temp_work,
 				   msecs_to_jiffies(DVFS_TEMP_UPDATE_MS));
 	}
 
@@ -660,7 +660,7 @@ static int sprd_cpufreq_resume(struct cpufreq_policy *policy)
 	struct cluster_info *cluster = policy->driver_data;
 
 	if (cluster->temp_enable)
-		queue_delayed_work(system_highpri_wq, &cluster->temp_work,
+		queue_delayed_work(system_power_efficient_wq, &cluster->temp_work,
 				   msecs_to_jiffies(DVFS_TEMP_UPDATE_MS));
 
 	if (!strcmp(policy->governor->name, "userspace")) {
@@ -682,7 +682,7 @@ static int sprd_cpufreq_online(struct cpufreq_policy *policy)
 	}
 
 	if (cluster->temp_enable)
-		queue_delayed_work(system_highpri_wq, &cluster->temp_work,
+		queue_delayed_work(system_power_efficient_wq, &cluster->temp_work,
 				   msecs_to_jiffies(DVFS_TEMP_UPDATE_MS));
 
 	return 0;
@@ -747,7 +747,7 @@ static int sprd_cluster_temp_init(struct cluster_info *cluster)
 	}
 
 	cluster->temp_enable = true;
-	INIT_DELAYED_WORK(&cluster->temp_work, sprd_cpufreq_temp_work_func);
+	INIT_DEFERRABLE_WORK(&cluster->temp_work, sprd_cpufreq_temp_work_func);
 
 	if (of_property_read_string(cluster->node, "sprd,thmzone-names", &cluster->tz_name)) {
 		pr_err("get cluster %u thmzone name error\n", cluster->id);
@@ -1193,6 +1193,9 @@ unsigned int sprd_cpufreq_update_opp(struct cluster_info *cluster, int now_temp)
 		pr_err("get cluster %u max freq error\n", cluster->id);
 		goto ret_error;
 	}
+
+	if (sprd_is_t606_silicon() && freq > SPRD_T606_REAL_MAX_HZ)
+		freq = SPRD_T606_REAL_MAX_HZ;
 
 	do_div(freq, 1000); /* from Hz to KHz */
 

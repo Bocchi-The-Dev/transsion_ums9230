@@ -27,6 +27,8 @@ export ARCH=arm64
 export SUBARCH=arm64
 export LLVM=1
 export LLVM_IAS=1
+export KBUILD_BUILD_USER="${KBUILD_BUILD_USER:-Helix}"
+export KBUILD_BUILD_HOST="${KBUILD_BUILD_HOST:-Tweaked}"
 
 # Unisoc 5.15 BSP environment variables required by in-tree DT & external Kbuilds
 export BSP_KERNEL_VERSION="kernel5.15"
@@ -73,6 +75,7 @@ MAKE_FLAGS=(
   "HOSTCXX=$HOSTCXX_BIN"
   "KCFLAGS=-D__ANDROID_COMMON_KERNEL__"
   "DTC_FLAGS=-@"
+  "LOCALVERSION="
 )
 
 mkdir -p "$OUT_DIR" "$DIST_DIR"/{boot,dtb,dtbo,vendor_dlkm,modules/all,modules/vendor_boot,modules/vendor_dlkm,logs}
@@ -195,6 +198,19 @@ make "${MAKE_FLAGS[@]}" -j"$JOBS" Image Image.lz4 Image.gz modules
 
 KREL="$(make -s "${MAKE_FLAGS[@]}" kernelrelease)"
 echo "Built kernel release: $KREL"
+case "$KREL" in
+  *Helix-Tweaked*) ;;
+  *)
+    echo "ERROR: Unexpected kernelrelease '$KREL' (expected 'Helix-Tweaked' branding)" >&2
+    exit 1
+    ;;
+esac
+case "$KREL" in
+  *-dirty*|*+*)
+    echo "ERROR: Dirty/unclean kernelrelease '$KREL' (must not contain '-dirty' or '+')" >&2
+    exit 1
+    ;;
+esac
 
 cp -v "$OUT_DIR/arch/arm64/boot/Image" "$DIST_DIR/boot/"
 cp -v "$OUT_DIR/arch/arm64/boot/Image.lz4" "$DIST_DIR/boot/"
