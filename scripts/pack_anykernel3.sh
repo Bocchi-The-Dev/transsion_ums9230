@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-2.0-only
-# Pack a universal, AVBf-verified AnyKernel3 zip for Infinix Smart 8 (X6525 / UMS9230)
+# Pack a universal, AVBf-verified AnyKernel3 zip for UMS9230 (X6525 / X6528 / X6528B / M5A)
 # Linux 5.15.178 GKI — flashes active slot ONLY (boot, vendor_boot, dtbo, vendor_dlkm)
 # while preserving the ROM's generic boot ramdisk, OrangeFox/TWRP recovery, and vbmeta.
 set -euo pipefail
@@ -12,7 +12,7 @@ AK3_DIR="${AK3_DIR:-$ROOT_DIR/AnyKernel3}"
 RUN_NUMBER="${RUN_NUMBER:-0}"
 SHORT_SHA="${SHORT_SHA:-$(git -C "$KERNEL_DIR" rev-parse --short HEAD 2>/dev/null || echo local)}"
 
-echo "=== [AK3] Packaging universal AnyKernel3 zip for Helix Tweaked v1.0 UMS9230 5.15 (${SHORT_SHA}, r${RUN_NUMBER}) ==="
+echo "=== [AK3] Packaging universal AnyKernel3 zip for Helix Tweaked v1.1 UMS9230 5.15 (${SHORT_SHA}, r${RUN_NUMBER}) ==="
 
 for req in \
   "$DIST_DIR/boot/Image" \
@@ -268,9 +268,9 @@ echo "=== [AK3 3/5] Building 8 MiB AVBf-verified dtbo.img (21 stock board IDs) =
 cp "$DIST_DIR/dtbo/dtbo-x6525-multi.img" "$PKGROOT/dtbo.img"
 python3 - "$PKGROOT/dtbo.img" <<'PYEOF'
 import struct, sys
-# Exact 21-entry stock X6525 dtbo board_id table (entry[18]=0x1900 X6525,
-# plus sibling ums9230 IDs 0x0000/0x1100/0x4100/0x4900/0x6100) all pointing
-# to our X6525 5.15 overlay blob.
+# Exact 21-entry stock UMS9230 dtbo board_id table aligned slot-for-slot with build_x6525_515.sh:
+#   entry[1,19]=0x0000 (X6528), entry[2,18]=0x1900 (X6528B),
+#   entry[13,17]=0x1100 (FreeYond M5A), all other entries=X6525.
 STOCK_IDS = [
     0x0000, 0x0000, 0x1900, 0x1900, 0x1900, 0x1900, 0x1900,
     0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x1900, 0x1100,
@@ -283,7 +283,7 @@ assert m == 0xd7b7ab1e and ecnt == 21
 for i, eid in enumerate(STOCK_IDS):
     struct.pack_into(">6I", b, eoff + i * esz + 8, eid, 0, 0, 0, 0, 0)
 open(p, "wb").write(b)
-print("Stamped 21 stock board IDs into dtbo.img (entry[18]=0x1900)")
+print("Stamped 21 stock board IDs into dtbo.img (entry[13,17]=0x1100 M5A, entry[1,19]=0x0000 X6528, entry[2,18]=0x1900 X6528B)")
 PYEOF
 /bin/sh "$AVBF_SH" "$PKGROOT/dtbo.img" dtbo 8388608
 
@@ -304,13 +304,13 @@ KREL="$(python3 -c 'import re,sys; d=open(sys.argv[1],"rb").read(); m=re.search(
 # Generate anykernel.sh
 cat > "$PKGROOT/anykernel.sh" <<AK3EOF
 ### AnyKernel3 Ramdisk Mod Script
-## UMS9230 Multi-Device (Infinix Smart 8 X6525 / Hot 40i X6528 & X6528B) — Helix Tweaked v1.0 (PulseCore v1.5.0) Linux 5.15.178 GKI
+## UMS9230 Multi-Device (Infinix Smart 8 X6525 / Hot 40i X6528 & X6528B / FreeYond M5A) — Helix Tweaked v1.1 (PulseCore v1.5.0) Linux 5.15.178 GKI
 ## Flashes ACTIVE SLOT ONLY (boot, vendor_boot, dtbo, vendor_dlkm).
 ## Preserves: ROM's native boot ramdisk (A13/A14/A15/A16), OrangeFox/TWRP recovery,
 ##            inactive slot (e.g. slot _a EDK2), and vbmeta (AVBf footers stamped!).
 
 properties() { '
-kernel.string=Helix Tweaked v1.0 (PulseCore v1.5.0) 5.15.178 GKI (${SHORT_SHA} r${RUN_NUMBER}) — UMS9230 (X6525 / X6528 / X6528B)
+kernel.string=Helix Tweaked v1.1 (PulseCore v1.5.0) 5.15.178 GKI (${SHORT_SHA} r${RUN_NUMBER}) — UMS9230 (X6525 / X6528 / X6528B / M5A)
 do.devicecheck=0
 do.modules=0
 do.systemless=0
@@ -321,6 +321,8 @@ device.name2=Infinix-X6525
 device.name3=X6528
 device.name4=X6528B
 device.name5=ums9230
+device.name6=M5A
+device.name7=FreeYond-M5A
 supported.versions=13 - 17
 supported.patchlevels=
 '; }
@@ -337,8 +339,8 @@ chmod 755 "\$BIN/ak3_avbfooter" 2>/dev/null || true
 
 ui_print " ";
 ui_print "==============================================";
-ui_print " Helix Tweaked v1.0 — PulseCore v1.5.0 (${KREL})";
-ui_print " UMS9230 Multi-Device: X6525 / X6528 / X6528B";
+ui_print " Helix Tweaked v1.1 — PulseCore v1.5.0 (${KREL})";
+ui_print " UMS9230: X6525 / X6528 / X6528B / M5A";
 ui_print " Target active slot: \${SLOT:-single}";
 ui_print " Inactive slot & vbmeta will NOT be touched!";
 ui_print "==============================================";
@@ -658,7 +660,7 @@ fi;
 
 ui_print " ";
 ui_print "==============================================";
-ui_print " Helix Tweaked v1.0 flash COMPLETE (slot \${SLOT:-single})!";
+ui_print " Helix Tweaked v1.1 flash COMPLETE (slot \${SLOT:-single})!";
 ui_print " Reboot to System (or Recovery to verify).";
 ui_print "==============================================";
 AK3EOF
@@ -666,7 +668,7 @@ chmod 755 "$PKGROOT/anykernel.sh"
 
 # 5. Create flashable zip
 echo "=== [AK3 5/5] Creating flashable AnyKernel3 zip ==="
-ZIP_NAME="Helix-Tweaked-UMS9230-5.15-v1.0-r${RUN_NUMBER}-AK3.zip"
+ZIP_NAME="Helix-Tweaked-UMS9230-5.15-v1.1-r${RUN_NUMBER}-AK3.zip"
 ZIP_OUT="$DIST_DIR/anykernel3/$ZIP_NAME"
 if command -v zip >/dev/null 2>&1; then
   (cd "$PKGROOT" && zip -r9 -q "$ZIP_OUT" .)

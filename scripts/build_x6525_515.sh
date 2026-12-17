@@ -219,6 +219,7 @@ cp -v "$OUT_DIR/arch/arm64/boot/dts/sprd/ums9230-base.dtb" "$DIST_DIR/dtb/"
 cp -v "$OUT_DIR/arch/arm64/boot/dts/sprd/ums9230-x6525-overlay.dtbo" "$DIST_DIR/dtbo/"
 cp -v "$OUT_DIR/arch/arm64/boot/dts/sprd/ums9230-x6528-overlay.dtbo" "$DIST_DIR/dtbo/"
 cp -v "$OUT_DIR/arch/arm64/boot/dts/sprd/ums9230-x6528b-overlay.dtbo" "$DIST_DIR/dtbo/"
+cp -v "$OUT_DIR/arch/arm64/boot/dts/sprd/ums9230-m5a-overlay.dtbo" "$DIST_DIR/dtbo/"
 
 echo "=== [3/6] Installing in-tree modules ==="
 STAGING_DIR="$OUT_DIR/modules_staging"
@@ -2164,6 +2165,7 @@ OPTIONAL_EXT_MODULES=(
   "kernel5.15/touchscreen/novatek_nt36528_spi"
   "kernel5.15/touchscreen/odm/focaltech_touch"
   "kernel5.15/input/fingerprint/silead"
+  "kernel5.15/microarray"
   "kernel5.15/wcn/bsp/unisoc_wcn_bsp"
   "kernel5.15/wcn/bluetooth/driver"
   "kernel5.15/wcn/gnss/unisoc_gnss/gnss_common_ctl"
@@ -2340,6 +2342,7 @@ BASE_DTB="$DIST_DIR/dtb/ums9230-base.dtb"
 DTBO_FILE="$DIST_DIR/dtbo/ums9230-x6525-overlay.dtbo"
 DTBO_X6528="$DIST_DIR/dtbo/ums9230-x6528-overlay.dtbo"
 DTBO_X6528B="$DIST_DIR/dtbo/ums9230-x6528b-overlay.dtbo"
+DTBO_M5A="$DIST_DIR/dtbo/ums9230-m5a-overlay.dtbo"
 if [ -f "$MKDTBOIMG" ]; then
   # Stock vendor_boot wraps base DTB in a 1-entry mkdtboimg table (magic=0xd7b7ab1e, id=0, rev=0, page_size=2048)
   python3 "$MKDTBOIMG" create "$DIST_DIR/dtb/dtb-vendor_boot.img" \
@@ -2349,16 +2352,16 @@ if [ -f "$MKDTBOIMG" ]; then
   python3 "$MKDTBOIMG" create "$DIST_DIR/dtbo/dtbo-single.img" \
     --page_size=2048 \
     "$DTBO_FILE" --id=0x00001900 --rev=0x0
-  # Universal 21-entry multi-device DTBO table (Infinix Smart 8 X6525 + Hot 40i X6528 + Hot 40i NFC X6528B):
-  # Unisoc LK matches sprd,sc-id across entries:
-  #   entry[0]=X6525, entry[1]=X6528, entry[2]=X6528B (fast match)
-  #   entry[17]=X6525, entry[18]=X6528B, entry[19]=X6528 (exact stock slot parity)
+  # Universal 21-entry multi-device DTBO table (X6525 + X6528 + X6528B + FreeYond M5A):
+  # Unisoc LK matches sprd,sc-id (X6525/X6528/X6528B) or sprd,board_id=0x1100 (M5A):
+  #   entry[1,19]=X6528, entry[2,18]=X6528B, entry[13,17]=M5A (0x1100), others=X6525 (0x1900)
   MULTI_ARGS=()
   for idx in $(seq 0 20); do
     case "$idx" in
-      1|19) MULTI_ARGS+=("$DTBO_X6528"  "--id=0x0"        "--rev=0x0") ;;
-      2|18) MULTI_ARGS+=("$DTBO_X6528B" "--id=0x0"        "--rev=0x0") ;;
-      *)    MULTI_ARGS+=("$DTBO_FILE"   "--id=0x00001900" "--rev=0x0") ;;
+      1|19)  MULTI_ARGS+=("$DTBO_X6528"  "--id=0x0"        "--rev=0x0") ;;
+      2|18)  MULTI_ARGS+=("$DTBO_X6528B" "--id=0x0"        "--rev=0x0") ;;
+      13|17) MULTI_ARGS+=("$DTBO_M5A"    "--id=0x00001100" "--rev=0x0") ;;
+      *)     MULTI_ARGS+=("$DTBO_FILE"   "--id=0x00001900" "--rev=0x0") ;;
     esac
   done
   python3 "$MKDTBOIMG" create "$DIST_DIR/dtbo/dtbo-x6525-multi.img" \
@@ -2528,7 +2531,8 @@ def closed_subset(seeds, pool):
 charger_load = closed_subset([
     "leds-sc27xx-bltc", "ledtrig-pattern", "sc27xx_tsensor_thermal",
     "sprd_thermal", "sprd_thermal_ctl", "thermal-generic-adc",
-    "sprd_cpu_cooling", "sprd_map", "trusty-tui"
+    "sprd_cpu_cooling", "sprd_map", "trusty-tui",
+    "bq2560x-charger", "eta6937-charger", "sc27xx_fast_charger"
 ], vd_set)
 
 cali_load = closed_subset([
@@ -2631,6 +2635,7 @@ for ovl_name, exp_hw in [
     ("ums9230-x6525-overlay.dtbo", b"androidboot.hardware=X6525"),
     ("ums9230-x6528-overlay.dtbo", b"androidboot.hardware=X6528"),
     ("ums9230-x6528b-overlay.dtbo", b"androidboot.hardware=X6528B"),
+    ("ums9230-m5a-overlay.dtbo", b"sprd,ums9230-1h10"),
 ]:
     ovl_path = f"{dist}/dtbo/{ovl_name}"
     ovl_fixups = parse_fdt_node(open(ovl_path, "rb").read(), "__fixups__")
@@ -2641,16 +2646,20 @@ for ovl_name, exp_hw in [
         subprocess.run(["fdtoverlay", "-i", f"{dist}/dtb/ums9230-base.dtb", "-o", merged_dtb, ovl_path], check=True)
         mb = open(merged_dtb, "rb").read()
         assert exp_hw in mb, f"Merged {ovl_name} missing {exp_hw!r}!"
-        assert b"tkv-mem@b7200000" in mb, f"Merged {ovl_name} missing tkv-mem@b7200000!"
-        if "x6528" in ovl_name:
+        if "x652" in ovl_name:
+            assert b"tkv-mem@b7200000" in mb, f"Merged {ovl_name} missing tkv-mem@b7200000!"
+        if "x6528" in ovl_name or "m5a" in ovl_name:
             assert b"widevine@df400000" in mb, f"Merged {ovl_name} missing widevine@df400000!"
             assert b"widevine@e4c00000" not in mb, f"Merged {ovl_name} still has overlapping widevine@e4c00000!"
+        if "m5a" in ovl_name:
+            for m5a_tok in (b"chipone_tddi", b"chipone,fingerprint", b"ti,bq2560x_chg"):
+                assert m5a_tok in mb, f"Merged {ovl_name} missing {m5a_tok!r}!"
         print(f"  fdtoverlay merge test ({ovl_name}): PASS ({len(ovl_fixups)} fixups OK)")
 
 # Check wrapped vendor_boot DTB & 21-entry multi-device DTBO table
 for path, exp_cnt, check_entries in [
     (f"{dist}/dtb/dtb-vendor_boot.img", 1, [(0, 0x0)]),
-    (f"{dist}/dtbo/dtbo-x6525-multi.img", 21, [(0, 0x00001900), (1, 0x0), (2, 0x0), (17, 0x00001900), (18, 0x0), (19, 0x0)]),
+    (f"{dist}/dtbo/dtbo-x6525-multi.img", 21, [(0, 0x00001900), (1, 0x0), (2, 0x0), (13, 0x00001100), (17, 0x00001100), (18, 0x0), (19, 0x0)]),
 ]:
     if os.path.exists(path):
         b = open(path, "rb").read()
@@ -2667,7 +2676,7 @@ assert not os.path.exists(f"{all_dir}/wcn_bsp.ko"), "Duplicate wcn_bsp.ko still 
 # 4. Verify critical boot modules are in vendor_boot and vendor_dlkm parity modules exist
 for req in ("sprd-pmic-spi.ko", "sc2730-regulator.ko", "sdhci-sprd.ko", "ufs_sprd.ko", "aw32257_charger.ko", "sc76930_charger.ko", "sysdump.ko", "sprd_usbpinmux.ko", "extcon-usb-gpio.ko", "sprd_power_manager.ko", "sprd-drm.ko", "unisoc_mm_reclaim.ko", "musb_sprd.ko", "omnivision_tcm-modules.ko", "novatek_nt36528_spi_ts.ko", "focaltech_touch-modules.ko"):
     assert req in vb_set, f"CRITICAL: {req} missing from vendor_boot!"
-for req in ("goodix_fp.ko", "mali_kbase.ko", "vpu.ko", "sprd_camera.ko", "flash_ic_ocp81375.ko", "flash_ic_aw36515.ko", "snd-soc-sipa.ko", "snd-soc-sprd-card.ko", "snd-soc-sprd-vbc-v4.ko", "snd-soc-sprd-codec-sc2730.ko", "nfc_i2c.ko"):
+for req in ("goodix_fp.ko", "mali_kbase.ko", "vpu.ko", "sprd_camera.ko", "flash_ic_ocp81375.ko", "flash_ic_aw36515.ko", "snd-soc-sipa.ko", "snd-soc-sprd-card.ko", "snd-soc-sprd-vbc-v4.ko", "snd-soc-sprd-codec-sc2730.ko", "nfc_i2c.ko", "bq2560x-charger.ko", "eta6937-charger.ko", "sc27xx_fast_charger.ko", "chipone_icnl9916.ko", "chipone_fp.ko"):
     assert req in vd_set, f"CRITICAL: {req} missing from vendor_dlkm!"
 hdst_ko = open(f"{vd_dir}/snd-soc-sprd-codec-sc2730.ko", "rb").read()
 assert b"no mdet -> 3pole fallback" in hdst_ko, \
@@ -2725,9 +2734,10 @@ FCEOF
     || mkfs.erofs -zlz4 -T 0 --all-root --file-contexts="$VD_FC" "$DIST_DIR/vendor_dlkm/vendor_dlkm.img" "$VD_IMG_ROOT"
   python3 -c 'import sys; d=open(sys.argv[1],"rb").read(); assert b"u:object_r:vendor_file:s0" in d, "vendor_dlkm.img missing SELinux label!"' "$DIST_DIR/vendor_dlkm/vendor_dlkm.img"
   VD_SZ=$(stat -c%s "$DIST_DIR/vendor_dlkm/vendor_dlkm.img")
-  echo "Built SELinux-labeled EROFS vendor_dlkm.img: $VD_SZ bytes (stock vendor_dlkm_b partition = 9555968 bytes)"
-  if [ "$VD_SZ" -gt 9555968 ]; then
-    echo "WARNING: vendor_dlkm.img ($VD_SZ) exceeds stock vendor_dlkm_b size (9555968)!"
+  echo "Built SELinux-labeled EROFS vendor_dlkm.img: $VD_SZ bytes (M5A cap = 7290880 bytes; X6525/X6528 cap = 9555968 bytes)"
+  if [ "$VD_SZ" -gt 7290880 ]; then
+    echo "ERROR: vendor_dlkm.img ($VD_SZ bytes) exceeds FreeYond M5A vendor_dlkm partition cap (7290880 bytes)!" >&2
+    exit 1
   fi
 fi
 
