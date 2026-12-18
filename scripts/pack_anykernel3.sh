@@ -634,12 +634,33 @@ ui_print "  -> vendor_boot\${SLOT} flashed & AVBf-verified (\$MOD_PATCHED ramdis
 
 # ============================================================================
 # [3/4] dtbo\${SLOT}: Flash pre-built 8 MiB AVBf-verified DTBO (21 stock IDs)
+#       Skip on FreeYond M5A (ums9230_1h10): M5A LK unconditionally enforces
+#       Trusty RSA-4096 verify on dtbo even when unlocked (verify ret=3).
 # ============================================================================
 ui_print " ";
-ui_print "[3/4] Flashing dtbo\${SLOT} (21 stock board IDs + AVBf)...";
+IS_M5A=0;
+if grep -q 'androidboot.hardware=ums9230_1h10' /proc/cmdline 2>/dev/null \
+   || [ "\$(getprop ro.boot.hardware 2>/dev/null)" = "ums9230_1h10" ] \
+   || [ "\$(getprop ro.hardware 2>/dev/null)" = "ums9230_1h10" ] \
+   || tr '\0' ' ' < /proc/device-tree/sprd,sc-id 2>/dev/null | grep -q 'ums9230 1h10'; then
+  IS_M5A=1;
+fi;
+
 DTBO_BLK=\$(find_part_block dtbo) || abort "dtbo\${SLOT} block device not found!";
-write_block_img "\$AKHOME/dtbo.img" "\$DTBO_BLK" "dtbo\${SLOT}";
-ui_print "  -> dtbo\${SLOT} flashed & AVBf-verified!";
+if [ "\$IS_M5A" = "1" ]; then
+  ui_print "[3/4] Preserving OEM-signed dtbo\${SLOT} for FreeYond M5A (ums9230_1h10)...";
+  if dd if="\$DTBO_BLK" bs=4096 count=256 2>/dev/null | tr '\0' '\n' | grep -q 'avbtool 1.3.0'; then
+    ui_print "  !! ACTION REQUIRED: dtbo\${SLOT} currently has an unsigned custom DTBO!";
+    ui_print "  !! M5A LK enforces Trusty RSA-4096 verification on dtbo even when unlocked.";
+    ui_print "  !! Restore stock M5A dtbo.img to dtbo\${SLOT} before rebooting!";
+  else
+    ui_print "  -> dtbo\${SLOT} kept untouched (required by M5A LK Trusty verification)!";
+  fi;
+else
+  ui_print "[3/4] Flashing dtbo\${SLOT} (21 stock board IDs + AVBf)...";
+  write_block_img "\$AKHOME/dtbo.img" "\$DTBO_BLK" "dtbo\${SLOT}";
+  ui_print "  -> dtbo\${SLOT} flashed & AVBf-verified!";
+fi;
 
 # ============================================================================
 # [4/4] vendor_dlkm\${SLOT}: Flash EROFS 5.15 modules image

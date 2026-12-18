@@ -88,6 +88,11 @@
 		compatible = "sprd,dmabuf";
 	};
 
+	/* Compatibility stub so stock 5.4 DTBO overlays referencing &ion (e.g. FreeYond M5A) merge cleanly */
+	ion: ion {
+		status = "disabled";
+	};
+
 	display-subsystem {
 		compatible = "sprd,display-subsystem";
 		ports = <&dpu_port>;
