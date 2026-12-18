@@ -8,7 +8,7 @@
  *   ("soc-thmzone") + GPU ("gpu-thmzone") dies, taking max(soc_mc, gpu_mc)
  *   via a deferrable power-efficient workqueue with SleepPulse poll relaxation.
  * - ThermalPredict: battery & silicon heating-slope derivatives glide CPU/GPU
- *   boost headroom smoothly ahead of Unisoc vendor thermald's 65/75 C cliffs.
+ *   boost headroom smoothly ahead of Unisoc IPA's 70/85 C passive trips.
  *
  * Locking safety:
  *   pulsecore_thermflow_filter_prop() runs inside power_supply_set_property(),
@@ -36,10 +36,10 @@ static int temp_throttle_mc		= 41000;	/* 41.0 C: throttle floor */
 static int temp_cutoff_mc		= 45000;	/* 45.0 C: overtemp cutoff */
 static unsigned int hysteresis_mc	= 2000;		/*  2.0 C: recovery margin */
 
-/* SoC/GPU die headroom decision points (ahead of Unisoc 65/75 C passive trips). */
-static int soc_ramp_start_mc		= 54000;	/* 54.0 C (+3 C gaming = 57 C) */
-static int soc_throttle_mc		= 63000;	/* 63.0 C (+3 C gaming = 66 C) */
-static int soc_cutoff_mc		= 71000;	/* 71.0 C (+3 C gaming = 74 C) */
+/* SoC/GPU die headroom decision points (ahead of Unisoc 70/85 C IPA trips). */
+static int soc_ramp_start_mc		= 61000;	/* 61.0 C (+6 C gaming = 67 C) */
+static int soc_throttle_mc		= 70000;	/* 70.0 C (+6 C gaming = 76 C) */
+static int soc_cutoff_mc		= 77000;	/* 77.0 C (+6 C gaming = 83 C) */
 
 static unsigned int max_current_ua	= 2000000;
 static unsigned int throttle_current_ua	= 1100000;
@@ -452,9 +452,9 @@ unsigned int pulsecore_thermflow_headroom(void)
 		int s_cut = READ_ONCE(soc_cutoff_mc);
 
 		if (gaming_prof) {
-			s_start += 3000;
-			s_throt += 3000;
-			s_cut += 3000;
+			s_start += 6000;
+			s_throt += 6000;
+			s_cut += 6000;
 		}
 		if (smc >= s_start + 2000 &&
 		    atomic_read(&tf_soc_rate_mc) >= 2500)
@@ -712,12 +712,12 @@ TF_BOOL_RW(bypass, tf_bypass_req)
 TF_BOOL_RW(charge_cap_enabled, tf_charge_cap_en)
 TF_BOOL_RW(gsi_resilient_mode, tf_gsi_resilient)
 
-TF_TEMP_TRIP_RW(temp_ramp_start_mc, temp_ramp_start_mc, 0, 60000,
+TF_TEMP_TRIP_RW(temp_ramp_start_mc, temp_ramp_start_mc, 0, 43000,
 		v < READ_ONCE(temp_throttle_mc), true, true)
-TF_TEMP_TRIP_RW(temp_throttle_mc, temp_throttle_mc, 0, 65000,
+TF_TEMP_TRIP_RW(temp_throttle_mc, temp_throttle_mc, 0, 44000,
 		v < READ_ONCE(temp_cutoff_mc),
 		v > READ_ONCE(temp_ramp_start_mc), true)
-TF_TEMP_TRIP_RW(temp_cutoff_mc, temp_cutoff_mc, 20000, 80000,
+TF_TEMP_TRIP_RW(temp_cutoff_mc, temp_cutoff_mc, 20000, 45000,
 		true, v > READ_ONCE(temp_throttle_mc), true)
 TF_TEMP_TRIP_RW(soc_ramp_start_mc, soc_ramp_start_mc, 35000, 85000,
 		v < READ_ONCE(soc_throttle_mc), true, false)
