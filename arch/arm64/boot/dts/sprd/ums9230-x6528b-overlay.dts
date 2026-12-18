@@ -587,3 +587,52 @@
 &sprd_wlan {
 	sprd,enable-chr;
 };
+
+/*
+ * Thermal, cooling & Tier-2 Mali-G57 tuning for UMS9230 (X6528B UFS) stability:
+ *  - Keep both Cortex-A75 cores online (min-cpunum=2) and scale down to the
+ *    lowest verified policy6 OPP (768 MHz) instead of hotplugging off A75 cores
+ *    at 85 C (which causes FPS cliffs and emulator crashes).
+ *  - Raise soc-thmzone sustainable-power budget (4500 -> 5500 mW) and GPU IPA
+ *    cooling-map weight (map4 contribution 1024 -> 1536) while preserving
+ *    soc_crit (110 C) and all thermal trip points untouched.
+ *  - Add Tier-2 Mali-G57 slot 5 (900 MHz @ 850 mV, clk_src=8 GPLL, div=1),
+ *    paired with the glitch-free twpll-768m park + Top-DVFS Gear 3 (0x110 =
+ *    850 mV cap) patch in mali_kbase_config_qogirl6.c (scripts/build_x6525_515.sh).
+ *    Boots safely on slot 0 (384 MHz @ 700 mV, sprd,dvfs-default = <0>).
+ */
+&cluster1_cooling {
+	sprd,min-cpunum = <2>;
+	sprd,min-cpufreq = <768000>;
+};
+
+&soc_thmzone {
+	sustainable-power = <5500>;
+
+	cooling-maps {
+		map4 {
+			contribution = <1536>;
+		};
+	};
+};
+
+&gpu {
+	operating-points = <
+		384000 700000
+		512000 750000
+		614400 750000
+		768000 800000
+		850000 800000
+		900000 850000
+	>;
+	sprd,dvfs-lists = <
+		384000 700000 4 1
+		512000 750000 5 1
+		614400 750000 6 1
+		768000 800000 7 1
+		850000 800000 8 1
+		900000 850000 8 1
+	>;
+	sprd,dvfs-default = <0>;
+	sprd,dvfs-range-max = <5>;
+};
