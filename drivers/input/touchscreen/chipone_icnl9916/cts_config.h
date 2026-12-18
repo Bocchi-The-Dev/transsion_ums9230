@@ -48,12 +48,12 @@
 /* #define CFG_CTS_FW_LOG_REDIRECT */
 
 /**
- * CRITICAL SAFETY: NEVER enable built-in firmware or force update!
- * FreeYond M5A uses existing chip flash firmware unless a matching
- * firmware image is explicitly provided via request_firmware().
+ * Built-in OEM SRAM-boot firmwares extracted from FreeYond M5A stock
+ * icnl9916-tddi.ko (v3.3.8) for flashless ICNL9916/ICNL9916C TDDI panels.
+ * Keep CFG_CTS_FIRMWARE_FORCE_UPDATE disabled so version checks remain active.
  */
 /* #define CFG_CTS_FIRMWARE_FORCE_UPDATE */
-/* #define CFG_CTS_DRIVER_BUILTIN_FIRMWARE */
+#define CFG_CTS_DRIVER_BUILTIN_FIRMWARE
 
 #define CFG_CTS_FIRMWARE_IN_FS
 #ifdef CFG_CTS_FIRMWARE_IN_FS

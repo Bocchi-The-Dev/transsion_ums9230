@@ -401,6 +401,7 @@
 	no-sdio;
 	no-sd;
 	status = "okay";
+	/delete-property/ supports-swcq;
 };
 
 &sc2730_pmic {

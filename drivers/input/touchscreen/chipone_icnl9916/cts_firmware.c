@@ -1,5 +1,6 @@
 #define LOG_TAG         "Firmware"
 
+#include <linux/of.h>
 #include "cts_config.h"
 #include "cts_platform.h"
 #include "cts_core.h"
@@ -325,21 +326,81 @@ static int parse_firmware(const struct cts_firmware *firmware,
 }
 
 #ifdef CFG_CTS_DRIVER_BUILTIN_FIRMWARE
+#include "cts_builtin_firmware.h"
+
+static char cts_panel_lcd_name[64];
+static bool cts_panel_lcd_parsed;
+
+static const char *cts_get_panel_lcd_name(void)
+{
+    struct device_node *chosen;
+    const char *bootargs = NULL;
+    const char *p, *end;
+    size_t len;
+
+    if (cts_panel_lcd_parsed)
+        return cts_panel_lcd_name;
+
+    cts_panel_lcd_parsed = true;
+    chosen = of_find_node_by_path("/chosen");
+    if (!chosen)
+        return cts_panel_lcd_name;
+
+    if (!of_property_read_string(chosen, "bootargs", &bootargs) && bootargs) {
+        p = strstr(bootargs, "lcd_name=");
+        if (p) {
+            p += strlen("lcd_name=");
+            end = strpbrk(p, " \t\r\n");
+            len = end ? (size_t)(end - p) : strlen(p);
+            if (len >= sizeof(cts_panel_lcd_name))
+                len = sizeof(cts_panel_lcd_name) - 1;
+            memcpy(cts_panel_lcd_name, p, len);
+            cts_panel_lcd_name[len] = '\0';
+            cts_info("Detected lcd_name='%s' from /chosen bootargs",
+                cts_panel_lcd_name);
+        }
+    }
+    of_node_put(chosen);
+    return cts_panel_lcd_name;
+}
+
+static const struct cts_firmware *cts_get_builtin_firmware_table(size_t *count)
+{
+    const char *lcd = cts_get_panel_lcd_name();
+
+    if (!strncmp(lcd, "lcd_icnl9916_huayin_new_mipi_hdp",
+            strlen("lcd_icnl9916_huayin_new_mipi_hdp"))) {
+        *count = ARRAY_SIZE(cts_driver_builtin_nfirmwares);
+        return cts_driver_builtin_nfirmwares;
+    }
+    if (!strncmp(lcd, "lcd_icnl9916_lide_mipi_hd_90",
+            strlen("lcd_icnl9916_lide_mipi_hd_90"))) {
+        *count = ARRAY_SIZE(cts_driver_builtin_ofirmwares);
+        return cts_driver_builtin_ofirmwares;
+    }
+    *count = ARRAY_SIZE(cts_driver_builtin_firmwares);
+    return cts_driver_builtin_firmwares;
+}
+
 #ifdef CONFIG_CTS_SYSFS
 int cts_get_num_driver_builtin_firmware(void)
 {
-    return NUM_DRIVER_BUILTIN_FIRMWARE;
+    size_t count = 0;
+
+    cts_get_builtin_firmware_table(&count);
+    return (int)count;
 }
 
 const struct cts_firmware *cts_request_driver_builtin_firmware_by_name(const char *name)
 {
     const struct cts_firmware *firmware;
-    int i;
+    size_t count = 0;
+    size_t i;
 
     cts_info("Request driver builtin by name '%s'", name);
 
-    firmware = cts_driver_builtin_firmwares;
-    for (i = 0; i < NUM_DRIVER_BUILTIN_FIRMWARE; i++, firmware++) {
+    firmware = cts_get_builtin_firmware_table(&count);
+    for (i = 0; i < count; i++, firmware++) {
         if (strcmp(firmware->name, name) == 0) {
             if (is_firmware_valid(firmware)) {
                 cts_info("Found driver builtin '%s' "
@@ -352,7 +413,7 @@ const struct cts_firmware *cts_request_driver_builtin_firmware_by_name(const cha
 
             cts_warn("Found driver builtin '%s' "
                 "hwid: %06x fwid: %04x size: %zu invalid",
-                firmware->name, firmware->hwid, firmware->hwid,
+                firmware->name, firmware->hwid, firmware->fwid,
                 firmware->size);
         }
     }
@@ -363,12 +424,15 @@ const struct cts_firmware *cts_request_driver_builtin_firmware_by_name(const cha
 const struct cts_firmware *cts_request_driver_builtin_firmware_by_index(
     u32 index)
 {
+    const struct cts_firmware *table;
     const struct cts_firmware *firmware;
+    size_t count = 0;
 
     cts_info("Request driver builtin by index %u", index);
 
-    if (index < NUM_DRIVER_BUILTIN_FIRMWARE) {
-        firmware = cts_driver_builtin_firmwares + index;
+    table = cts_get_builtin_firmware_table(&count);
+    if (index < count) {
+        firmware = table + index;
         if (is_firmware_valid(firmware)) {
             cts_info("Found driver builtin '%s' "
                 "hwid: %06x fwid: %04x size: %zu ver: %04x",
@@ -378,11 +442,11 @@ const struct cts_firmware *cts_request_driver_builtin_firmware_by_index(
         }
         cts_warn("Found driver builtin '%s' "
             "hwid: %06x fwid: %04x size: %zu INVALID",
-            firmware->name, firmware->hwid, firmware->hwid,
+            firmware->name, firmware->hwid, firmware->fwid,
             firmware->size);
     } else
         cts_warn("Request driver builtin by index %u too large >= %zu",
-            index, NUM_DRIVER_BUILTIN_FIRMWARE);
+            index, count);
 
     return NULL;
 }
@@ -397,14 +461,15 @@ static const struct cts_firmware *cts_request_newer_driver_builtin_firmware(
     ((fwid) == CTS_DEV_FWID_ANY || (firmware)->fwid == (fwid))
 
     const struct cts_firmware *firmware = NULL;
-    int i;
+    size_t count = 0;
+    size_t i;
 
     cts_info
     ("Request driver builtin if match hwid: %06x fwid: %04x && ver > %04x",
     hwid, fwid, device_fw_ver);
 
-    firmware = cts_driver_builtin_firmwares;
-    for (i = 0; i < ARRAY_SIZE(cts_driver_builtin_firmwares); i++, firmware++) {
+    firmware = cts_get_builtin_firmware_table(&count);
+    for (i = 0; i < count; i++, firmware++) {
         if (MATCH_HWID(firmware, hwid) && MATCH_FWID(firmware, fwid)) {
             if (!is_firmware_valid(firmware)) {
                 cts_err("Found driver builtin '%s' "
@@ -586,14 +651,21 @@ const struct cts_firmware *cts_request_firmware(const struct cts_device *cts_dev
     cts_info("Request newer if match hwid: %06x fwid: %04x && ver > %04x",
         hwid, fwid, curr_firmware_ver);
 
+#ifdef CFG_CTS_DRIVER_BUILTIN_FIRMWARE
+    firmware_builtin = cts_request_newer_driver_builtin_firmware(
+        hwid, fwid, curr_firmware_ver);
+#endif /* CFG_CTS_DRIVER_BUILTIN_FIRMWARE */
+
 #ifdef CFG_CTS_FIRMWARE_IN_FS
-    firmware_from_file = cts_request_newer_firmware_from_fs(cts_dev,
+    if (!firmware_builtin) {
+        firmware_from_file = cts_request_newer_firmware_from_fs(cts_dev,
 #ifdef CFG_CTS_FW_UPDATE_FILE_LOAD
-        cts_dev->config_fw_name[0] ? cts_dev->config_fw_name : CFG_CTS_FIRMWARE_FILENAME,
+            cts_dev->config_fw_name[0] ? cts_dev->config_fw_name : CFG_CTS_FIRMWARE_FILENAME,
 #else
-        CFG_CTS_FIRMWARE_FILENAME,
+            CFG_CTS_FIRMWARE_FILENAME,
 #endif
-        curr_firmware_ver);
+            curr_firmware_ver);
+    }
 #endif /* CFG_CTS_FIRMWARE_IN_FS */
 
     return firmware_from_file ? firmware_from_file : firmware_builtin;
