@@ -1506,10 +1506,17 @@ static int musb_sprd_otg_start_host(struct sprd_glue *glue, int on)
 	struct musb_hdrc_platform_data *plat = dev_get_platdata(musb->controller);
 
 	if (!glue->vbus) {
-		glue->vbus = devm_regulator_get(glue->dev, "vddvbus");
+		glue->vbus = devm_regulator_get_optional(glue->dev, "vddvbus");
 		if (IS_ERR(glue->vbus)) {
-			glue->vbus = NULL;
-			return -EPROBE_DEFER;
+			if (PTR_ERR(glue->vbus) == -EPROBE_DEFER) {
+				glue->vbus = NULL;
+				return -EPROBE_DEFER;
+			}
+			glue->vbus = devm_regulator_get(glue->dev, "vbus");
+			if (IS_ERR(glue->vbus)) {
+				glue->vbus = NULL;
+				return -EPROBE_DEFER;
+			}
 		}
 		dev_info(glue->dev, "get vbus succeed\n");
 	}
