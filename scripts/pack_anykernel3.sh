@@ -12,7 +12,7 @@ AK3_DIR="${AK3_DIR:-$ROOT_DIR/AnyKernel3}"
 RUN_NUMBER="${RUN_NUMBER:-0}"
 SHORT_SHA="${SHORT_SHA:-$(git -C "$KERNEL_DIR" rev-parse --short HEAD 2>/dev/null || echo local)}"
 
-echo "=== [AK3] Packaging universal AnyKernel3 zip for Helix Tweaked v1.1 UMS9230 5.15 (${SHORT_SHA}, r${RUN_NUMBER}) ==="
+echo "=== [AK3] Packaging universal AnyKernel3 zip for Helix Tweaked v2.0-rc1 UMS9230 5.15 (${SHORT_SHA}, r${RUN_NUMBER}) ==="
 
 for req in \
   "$DIST_DIR/boot/Image" \
@@ -304,13 +304,13 @@ KREL="$(python3 -c 'import re,sys; d=open(sys.argv[1],"rb").read(); m=re.search(
 # Generate anykernel.sh
 cat > "$PKGROOT/anykernel.sh" <<AK3EOF
 ### AnyKernel3 Ramdisk Mod Script
-## UMS9230 Multi-Device (Infinix Smart 8 X6525 / Hot 40i X6528 & X6528B / FreeYond M5A) — Helix Tweaked v1.1 (PulseCore v1.5.0) Linux 5.15.178 GKI
+## UMS9230 Multi-Device (Infinix Smart 8 X6525 / Hot 40i X6528 & X6528B / FreeYond M5A) — Helix Tweaked v2.0-rc1 (PulseCore v2.0.0) Linux 5.15.178 GKI
 ## Flashes ACTIVE SLOT ONLY (boot, vendor_boot, dtbo, vendor_dlkm).
 ## Preserves: ROM's native boot ramdisk (A13/A14/A15/A16), OrangeFox/TWRP recovery,
 ##            inactive slot (e.g. slot _a EDK2), and vbmeta (AVBf footers stamped!).
 
 properties() { '
-kernel.string=Helix Tweaked v1.1 (PulseCore v1.5.0) 5.15.178 GKI (${SHORT_SHA} r${RUN_NUMBER}) — UMS9230 (X6525 / X6528 / X6528B / M5A)
+kernel.string=Helix Tweaked v2.0-rc1 (PulseCore v2.0.0) 5.15.178 GKI (${SHORT_SHA} r${RUN_NUMBER}) — UMS9230 (X6525 / X6528 / X6528B / M5A)
 do.devicecheck=0
 do.modules=0
 do.systemless=0
@@ -339,7 +339,7 @@ chmod 755 "\$BIN/ak3_avbfooter" 2>/dev/null || true
 
 ui_print " ";
 ui_print "==============================================";
-ui_print " Helix Tweaked v1.1 — PulseCore v1.5.0 (${KREL})";
+ui_print " Helix Tweaked v2.0-rc1 — PulseCore v2.0.0 (${KREL})";
 ui_print " UMS9230: X6525 / X6528 / X6528B / M5A";
 ui_print " Target active slot: \${SLOT:-single}";
 ui_print " Inactive slot & vbmeta will NOT be touched!";
@@ -741,7 +741,7 @@ fi;
 
 ui_print " ";
 ui_print "==============================================";
-ui_print " Helix Tweaked v1.1 flash COMPLETE (slot \${SLOT:-single})!";
+ui_print " Helix Tweaked v2.0-rc1 flash COMPLETE (slot \${SLOT:-single})!";
 if [ "\$DTBO_UNSIGNED_WARN" = "1" ]; then
   ui_print " !! WARNING: Restore stock M5A dtbo.img to dtbo\${SLOT} before rebooting !!";
 else
@@ -753,7 +753,7 @@ chmod 755 "$PKGROOT/anykernel.sh"
 
 # 5. Create flashable zip
 echo "=== [AK3 5/5] Creating flashable AnyKernel3 zip ==="
-ZIP_NAME="Helix-Tweaked-UMS9230-5.15-v1.1-r${RUN_NUMBER}-AK3.zip"
+ZIP_NAME="Helix-Tweaked-UMS9230-5.15-v2.0-rc1-r${RUN_NUMBER}-AK3.zip"
 ZIP_OUT="$DIST_DIR/anykernel3/$ZIP_NAME"
 if command -v zip >/dev/null 2>&1; then
   (cd "$PKGROOT" && zip -r9 -q "$ZIP_OUT" .)

@@ -423,13 +423,13 @@ print("Patched focaltech_touch: FT8057S chip ID + lcd_name gate + focaltech_ts_f
 PYEOF
 fi
 
-# 4c) Adapt silead_fp for X6525 (vddldo1 regulator power, non-fatal pinctrl, strip hardware_info)
+# 4c) Adapt silead_fp for X6525 (vddldo1 2.8-3.3V regulator power, safe GPIO ownership, non-fatal pinctrl)
 SILEAD_DIR="$MODULES_DIR/kernel5.15/input/fingerprint/silead"
 if [ -d "$SILEAD_DIR" ]; then
   sed -i '/get_hardware_info_data(/d' "$SILEAD_DIR/silead_fp.c" || true
-  python3 - "$SILEAD_DIR/silead_fp.h" "$SILEAD_DIR/silead_fp_sprd.c" <<'PYEOF'
+  python3 - "$SILEAD_DIR/silead_fp.h" "$SILEAD_DIR/silead_fp_sprd.c" "$SILEAD_DIR/silead_fp.c" <<'PYEOF'
 import sys
-p_h, p_sprd = sys.argv[1], sys.argv[2]
+p_h, p_sprd, p_core = sys.argv[1], sys.argv[2], sys.argv[3]
 
 sh = open(p_h, "r").read()
 if "//#define BSP_SIL_POWER_SUPPLY_REGULATOR" in sh:
@@ -440,6 +440,11 @@ if "//#define BSP_SIL_POWER_SUPPLY_REGULATOR" in sh:
 
 sc = open(p_sprd, "r").read()
 if "x6525: regulator IS_ERR guards" not in sc:
+    old_avdd_v = '        err = regulator_set_voltage(fp_dev->avdd_ldo, AVDD_MIN, AVDD_MAX);\t/*set 2.8v*/\n'
+    new_avdd_v = '        err = regulator_set_voltage(fp_dev->avdd_ldo, 2800000, 3300000);\t/*x6525: 2.8v-3.3v*/\n'
+    assert old_avdd_v in sc, "Failed to find avdd regulator_set_voltage line in silead_fp_sprd.c"
+    sc = sc.replace(old_avdd_v, new_avdd_v, 1)
+
     old_reg = (
         '    fp_dev->avdd_ldo = regulator_get(&fp_dev->spi->dev, "avdd");\n'
         '    fp_dev->vddio_ldo= regulator_get(&fp_dev->spi->dev, "vddio");\n'
@@ -474,6 +479,87 @@ if "x6525: regulator IS_ERR guards" not in sc:
     assert old_pinctrl in sc, "Failed to find use_pinctrl_init block in silead_fp_sprd.c"
     sc = sc.replace(old_pinctrl, new_pinctrl, 1)
     sc = sc.replace("pinctrl_err:\n", "", 1)
+
+    # Remove unsafe blind gpio_free() before gpio_request() so Goodix's shared GPIOs are never stolen
+    old_rst_free = (
+        '    fp_dev->rst_port = of_get_named_gpio(fp_dev->spi->dev.of_node, "rst-gpios", 0);\n'
+        '    if (fp_dev->rst_port >= 0 ) {\n'
+        '        gpio_free(fp_dev->rst_port);\n'
+        '    }\n'
+        '\n'
+        '    if (fp_dev->rst_port >= 0 ) {\n'
+        '        ret = gpio_request(fp_dev->rst_port, "SILFP_RST_PIN");\n'
+        '        if (ret < 0) {\n'
+        '            LOG_MSG_DEBUG(ERR_LOG, "[%s] Failed to request GPIO=%d, ret=%d",__func__,(s32)fp_dev->rst_port, ret);\n'
+        '            status = -ENODEV;\n'
+        '            goto err_rst;\n'
+        '        } else {\n'
+    )
+    new_rst_free = (
+        '    fp_dev->rst_port = of_get_named_gpio(fp_dev->spi->dev.of_node, "rst-gpios", 0);\n'
+        '    if (fp_dev->rst_port >= 0 ) {\n'
+        '        ret = gpio_request(fp_dev->rst_port, "SILFP_RST_PIN");\n'
+        '        if (ret < 0) {\n'
+        '            LOG_MSG_DEBUG(ERR_LOG, "[%s] Failed to request GPIO=%d, ret=%d",__func__,(s32)fp_dev->rst_port, ret);\n'
+        '            status = -ENODEV;\n'
+        '            goto err;\n'
+        '        } else {\n'
+    )
+    assert old_rst_free in sc, "Failed to find rst_port gpio_free/request block in silead_fp_sprd.c"
+    sc = sc.replace(old_rst_free, new_rst_free, 1)
+
+    old_int_free = (
+        '    if (fp_dev->int_port >= 0 ) {\n'
+        '        gpio_free(fp_dev->int_port);\n'
+        '    }\n'
+        '\n'
+        '    ret = gpio_request(fp_dev->int_port, "SILFP_INT_IRQ");\n'
+        '    if (ret < 0) {\n'
+        '        LOG_MSG_DEBUG(ERR_LOG, "[%s] Failed to request GPIO=%d, ret=%d",__func__,(s32)fp_dev->int_port, ret);\n'
+        '        status = -ENODEV;\n'
+        '        goto err;\n'
+        '    } else {\n'
+    )
+    new_int_free = (
+        '    ret = gpio_request(fp_dev->int_port, "SILFP_INT_IRQ");\n'
+        '    if (ret < 0) {\n'
+        '        LOG_MSG_DEBUG(ERR_LOG, "[%s] Failed to request GPIO=%d, ret=%d",__func__,(s32)fp_dev->int_port, ret);\n'
+        '        if (fp_dev->rst_port >= 0)\n'
+        '            gpio_free(fp_dev->rst_port);\n'
+        '        status = -ENODEV;\n'
+        '        goto err;\n'
+        '    } else {\n'
+    )
+    assert old_int_free in sc, "Failed to find int_port gpio_free/request block in silead_fp_sprd.c"
+    sc = sc.replace(old_int_free, new_int_free, 1)
+
+    old_err_unwind = (
+        'err_input:\n'
+        '    if (fp_dev->rst_port >= 0 ) {\n'
+        '        gpio_free(fp_dev->rst_port);\n'
+        '    }\n'
+        '\n'
+        'err_rst:\n'
+        '    free_irq(fp_dev->irq, fp_dev);\n'
+        '    gpio_direction_input(fp_dev->int_port);\n'
+        '\n'
+        'err_irq:\n'
+        '    gpio_free(fp_dev->int_port);\n'
+    )
+    new_err_unwind = (
+        'err_input:\n'
+        '    free_irq(fp_dev->irq, fp_dev);\n'
+        '    gpio_direction_input(fp_dev->int_port);\n'
+        '\n'
+        'err_irq:\n'
+        '    gpio_free(fp_dev->int_port);\n'
+        '    if (fp_dev->rst_port >= 0 ) {\n'
+        '        gpio_free(fp_dev->rst_port);\n'
+        '    }\n'
+    )
+    assert old_err_unwind in sc, "Failed to find err_input/err_rst/err_irq unwind block in silead_fp_sprd.c"
+    sc = sc.replace(old_err_unwind, new_err_unwind, 1)
+
     sc = sc.replace(
         "    if ( fp_dev->avdd_ldo ) {\n        regulator_disable(fp_dev->avdd_ldo);",
         "    if ( fp_dev->avdd_ldo ) {\n        if (regulator_is_enabled(fp_dev->avdd_ldo) > 0)\n            regulator_disable(fp_dev->avdd_ldo);",
@@ -485,7 +571,34 @@ if "x6525: regulator IS_ERR guards" not in sc:
         1,
     )
     open(p_sprd, "w").write(sc)
-    print("Patched silead_fp_sprd.c: regulator IS_ERR guards + balanced disable + non-fatal pinctrl")
+    print("Patched silead_fp_sprd.c: 2.8-3.3V avdd + IS_ERR guards + safe GPIO request + non-fatal pinctrl")
+
+s_core = open(p_core, "r").read()
+if "x6525: clean gpio_free on deinit" not in s_core:
+    old_deinit = (
+        '            silfp_pwdn(fp_dev, SIFP_PWDN_POWEROFF);\n'
+        '            fp_dev->irq_no_use = 0;\n'
+        '            fp_dev->int_port = -1;\n'
+        '            fp_dev->rst_port = -1;\n'
+    )
+    new_deinit = (
+        '            silfp_pwdn(fp_dev, SIFP_PWDN_POWEROFF);\n'
+        '            /* x6525: clean gpio_free on deinit so Goodix/Silead share GPIOs safely */\n'
+        '            if (fp_dev->int_port >= 0) {\n'
+        '                gpio_direction_input(fp_dev->int_port);\n'
+        '                gpio_free(fp_dev->int_port);\n'
+        '            }\n'
+        '            if (fp_dev->rst_port >= 0) {\n'
+        '                gpio_free(fp_dev->rst_port);\n'
+        '            }\n'
+        '            fp_dev->irq_no_use = 0;\n'
+        '            fp_dev->int_port = -1;\n'
+        '            fp_dev->rst_port = -1;\n'
+    )
+    assert old_deinit in s_core, "Failed to find silfp_resource_deinit block in silead_fp.c"
+    s_core = s_core.replace(old_deinit, new_deinit, 1)
+    open(p_core, "w").write(s_core)
+    print("Patched silead_fp.c: clean gpio_free in silfp_resource_deinit()")
 PYEOF
 fi
 
@@ -529,8 +642,12 @@ cat > "$GOODIX_DIR/goodix_fp.c" <<'EOF'
 #include <linux/pm_wakeup.h>
 #include <linux/cdev.h>
 #include <linux/spinlock.h>
+#include <linux/notifier.h>
 #include <net/sock.h>
 #include <net/netlink.h>
+#ifdef CONFIG_PULSECORE
+#include <linux/pulsecore.h>
+#endif
 
 #define GF_DEV_NAME          "goodix_fp"
 #define GF_CLASS_NAME        "goodix_fp"
@@ -615,6 +732,10 @@ struct gf_dev {
 	bool irq_enabled;
 	bool power_enabled;
 	unsigned int users;
+#ifdef CONFIG_PULSECORE
+	struct notifier_block screen_nb;
+	bool screen_nb_registered;
+#endif
 };
 
 static struct sock *gf_nl_sk;
@@ -685,6 +806,18 @@ static void gf_netlink_exit(void)
 	}
 	gf_nl_pid = 0;
 }
+
+#ifdef CONFIG_PULSECORE
+static int gf_screen_notifier_cb(struct notifier_block *nb,
+				 unsigned long action, void *data)
+{
+	if (action)
+		gf_sendnlmsg(GF_NET_EVENT_FB_UNBLACK);
+	else
+		gf_sendnlmsg(GF_NET_EVENT_FB_BLACK);
+	return NOTIFY_OK;
+}
+#endif
 
 static void gf_enable_irq(struct gf_dev *gf)
 {
@@ -1119,6 +1252,13 @@ static int gf_probe(struct platform_device *pdev)
 		goto err_dev;
 
 	g_gf_dev = gf;
+#ifdef CONFIG_PULSECORE
+	gf->screen_nb.notifier_call = gf_screen_notifier_cb;
+	if (!pulsecore_register_screen_notifier(&gf->screen_nb))
+		gf->screen_nb_registered = true;
+	else
+		dev_warn(&pdev->dev, "goodix_fp: failed to register screen notifier\n");
+#endif
 	dev_info(&pdev->dev, "goodix_fp probed (/dev/%s, netlink=%d)\n",
 		 GF_DEV_NAME, GF_NETLINK_ROUTE);
 	return 0;
@@ -1143,6 +1283,12 @@ static int gf_remove(struct platform_device *pdev)
 
 	if (!gf)
 		return 0;
+#ifdef CONFIG_PULSECORE
+	if (gf->screen_nb_registered) {
+		pulsecore_unregister_screen_notifier(&gf->screen_nb);
+		gf->screen_nb_registered = false;
+	}
+#endif
 	g_gf_dev = NULL;
 	gf_netlink_exit();
 	mutex_lock(&gf->lock);
@@ -1276,11 +1422,10 @@ if old_case in sc:
 PYEOF
 fi
 
-# 4c-3) Fix flash_ic_ocp81375_drv.c: initialize default torch/flash current tables at probe
-# (otherwise led1/led2_level_torch[] remain 0 until camera HAL calls init_param_bk) and
-# optionally drive flash-torch-en-gpios (GPIO 137 on X6525) when opening/closing torch.
+# 4c-3) Fix flash_ic_ocp81375_drv.c: default torch/flash tables, X6525 flash-torch-en-gpios,
+# FreeYond M5A sprd,flash-ic fallback, optional flash-chip-en-gpios power control, and default LED1_BK.
 OCP_FLASH_C="$MODULES_DIR/common/camera/flash/ocp81375/flash_ic_ocp81375_drv.c"
-if [ -f "$OCP_FLASH_C" ] && ! grep -q 'torch_en_gpio' "$OCP_FLASH_C"; then
+if [ -f "$OCP_FLASH_C" ] && ! grep -q 'chip_en_gpio' "$OCP_FLASH_C"; then
   python3 - "$OCP_FLASH_C" <<'PYEOF'
 import sys
 p = sys.argv[1]
@@ -1288,7 +1433,122 @@ s = open(p, "r").read().replace("\r\n", "\n")
 
 old1 = "\tstruct flash_ic_cfg flash_cfg;\n};"
 assert old1 in s, "ocp81375 struct mismatch"
-s = s.replace(old1, "\tstruct flash_ic_cfg flash_cfg;\n\tint torch_en_gpio;\n};", 1)
+s = s.replace(
+    old1,
+    "\tstruct flash_ic_cfg flash_cfg;\n\tint torch_en_gpio;\n\tint chip_en_gpio;\n};",
+    1
+)
+
+# Add chip_en_gpio wake/sleep helper before sprd_flash_ocp81375_init()
+old_init_hdr = "static int sprd_flash_ocp81375_init(void *drvd)\n{"
+assert old_init_hdr in s, "ocp81375 init header mismatch"
+chip_en_helper = (
+    "static void ocp81375_chip_en_set(struct ocp81375_flash_driver_data *drv_data, bool on)\n"
+    "{\n"
+    "\tif (!drv_data || !gpio_is_valid(drv_data->chip_en_gpio))\n"
+    "\t\treturn;\n"
+    "\tif (on) {\n"
+    "\t\tif (!gpio_get_value_cansleep(drv_data->chip_en_gpio)) {\n"
+    "\t\t\tgpio_direction_output(drv_data->chip_en_gpio, 1);\n"
+    "\t\t\tusleep_range(2000, 3000);\n"
+    "\t\t\tif (drv_data->i2c_info) {\n"
+    "\t\t\t\tflash_ocp81375_driver_reg_write(drv_data->i2c_info, FLASH_IC_REG_TIMEOUT, 0x19);\n"
+    "\t\t\t\tflash_ocp81375_driver_reg_write(drv_data->i2c_info, FLASH_IC_REG_IVFM, 0x59);\n"
+    "\t\t\t\tflash_ocp81375_driver_reg_write(drv_data->i2c_info, REG_BOOST_CONFIG, 0x0B);\n"
+    "\t\t\t}\n"
+    "\t\t}\n"
+    "\t} else {\n"
+    "\t\tif (!(ocp81375_reg_value[FLASH_IC_REG_ENABLE] & 0x03) && !highlight_open)\n"
+    "\t\t\tgpio_direction_output(drv_data->chip_en_gpio, 0);\n"
+    "\t}\n"
+    "}\n\n"
+)
+s = s.replace(old_init_hdr, chip_en_helper + old_init_hdr, 1)
+
+# Wake chip_en_gpio before clear_flag() on every torch / preflash / highlight open
+old_ot_bk = (
+    "static int ocp81375_open_torch_bk(void *drvd, uint8_t idx)\n"
+    "{\n"
+    "\tu8 data = 0;\n"
+    "\tstruct ocp81375_flash_driver_data *drv_data = (struct ocp81375_flash_driver_data *)drvd;\n"
+    "\tif (!drv_data)\n"
+    "\t\treturn -EFAULT;\n"
+    "// add search&clear all flag. ping.luan@transsion.com, 2021-6-24 add start*/\n"
+    "\tsprd_flash_ocp81375_clear_flag(drv_data);\n"
+)
+assert old_ot_bk in s, "ocp81375 open_torch_bk clear_flag mismatch"
+s = s.replace(
+    old_ot_bk,
+    old_ot_bk.replace(
+        "\tsprd_flash_ocp81375_clear_flag(drv_data);\n",
+        "\tocp81375_chip_en_set(drv_data, true);\n\tsprd_flash_ocp81375_clear_flag(drv_data);\n",
+        1
+    ),
+    1
+)
+
+old_ot_fr = (
+    "static int ocp81375_open_torch_front(void *drvd, uint8_t idx)\n"
+    "{\n"
+    "\tu8 data = 0;\n"
+    "\tstruct ocp81375_flash_driver_data *drv_data = (struct ocp81375_flash_driver_data *)drvd;\n"
+    "\tif (!drv_data)\n"
+    "\t\treturn -EFAULT;\n"
+    "// add search&clear all flag. ping.luan@transsion.com, 2021-6-24 add start*/\n"
+    "\tsprd_flash_ocp81375_clear_flag(drv_data);\n"
+)
+assert old_ot_fr in s, "ocp81375 open_torch_front clear_flag mismatch"
+s = s.replace(
+    old_ot_fr,
+    old_ot_fr.replace(
+        "\tsprd_flash_ocp81375_clear_flag(drv_data);\n",
+        "\tocp81375_chip_en_set(drv_data, true);\n\tsprd_flash_ocp81375_clear_flag(drv_data);\n",
+        1
+    ),
+    1
+)
+
+old_oh_bk = (
+    "\tpr_info(\"sprd_flash_ocp81375_open_highlight_bk  idx = %d\\n\",idx);\n"
+    "// add search&clear all flag. ping.luan@transsion.com, 2021-6-24 add start*/\n"
+    "\tsprd_flash_ocp81375_clear_flag(drv_data);\n"
+    "// add search&clear all flag. ping.luan@transsion.com, 2021-6-24 add end*/\n"
+    "\tif (!drv_data)\n"
+    "\t\treturn -EFAULT;\n"
+)
+assert old_oh_bk in s, "ocp81375 open_highlight_bk mismatch"
+s = s.replace(
+    old_oh_bk,
+    "\tpr_info(\"sprd_flash_ocp81375_open_highlight_bk  idx = %d\\n\",idx);\n"
+    "\tif (!drv_data)\n"
+    "\t\treturn -EFAULT;\n"
+    "\tocp81375_chip_en_set(drv_data, true);\n"
+    "// add search&clear all flag. ping.luan@transsion.com, 2021-6-24 add start*/\n"
+    "\tsprd_flash_ocp81375_clear_flag(drv_data);\n"
+    "// add search&clear all flag. ping.luan@transsion.com, 2021-6-24 add end*/\n",
+    1
+)
+
+old_oh_fr = (
+    "\tstruct ocp81375_flash_driver_data *drv_data = (struct ocp81375_flash_driver_data *)drvd;\n"
+    "// add search&clear all flag. ping.luan@transsion.com, 2021-6-24 add start*/\n"
+    "\tsprd_flash_ocp81375_clear_flag(drv_data);\n"
+    "// add search&clear all flag. ping.luan@transsion.com, 2021-6-24 add end*/\n"
+    "\tif (!drv_data)\n"
+    "\t\treturn -EFAULT;\n"
+)
+assert old_oh_fr in s, "ocp81375 open_highlight_front mismatch"
+s = s.replace(
+    old_oh_fr,
+    "\tstruct ocp81375_flash_driver_data *drv_data = (struct ocp81375_flash_driver_data *)drvd;\n"
+    "\tif (!drv_data)\n"
+    "\t\treturn -EFAULT;\n"
+    "\tocp81375_chip_en_set(drv_data, true);\n"
+    "// add search&clear all flag. ping.luan@transsion.com, 2021-6-24 add start*/\n"
+    "\tsprd_flash_ocp81375_clear_flag(drv_data);\n"
+    "// add search&clear all flag. ping.luan@transsion.com, 2021-6-24 add end*/\n",
+    1
+)
 
 old2 = "\tif (drv_data->i2c_info) {\n\t\tif( LED1_BK == drv_data->flash_cfg.flash_idx || LED1_BK_LED2_FRONT == drv_data->flash_cfg.flash_idx){\n\t\t\t/*add by bingfeng.li for sprd platform support 360flash systemUI flash device node. add start*/"
 assert old2 in s, "ocp81375 open_torch_bk mismatch"
@@ -1302,11 +1562,131 @@ old3 = "\t\t\tpr_err(\"Error::sprd_flash_ocp81375_close_torch_bk  idx = %d!!!\\n
 assert old3 in s, "ocp81375 close_torch_bk mismatch"
 s = s.replace(
     old3,
-    "\t\t\tpr_err(\"Error::sprd_flash_ocp81375_close_torch_bk  idx = %d!!!\\n\",drv_data->flash_cfg.flash_idx);\n\t\t}\n\t}\n\tif (gpio_is_valid(drv_data->torch_en_gpio))\n\t\tgpio_direction_output(drv_data->torch_en_gpio, 0);\n\treturn 0;\n}",
+    "\t\t\tpr_err(\"Error::sprd_flash_ocp81375_close_torch_bk  idx = %d!!!\\n\",drv_data->flash_cfg.flash_idx);\n\t\t}\n\t}\n\tif (gpio_is_valid(drv_data->torch_en_gpio))\n\t\tgpio_direction_output(drv_data->torch_en_gpio, 0);\n\tocp81375_chip_en_set(drv_data, false);\n\treturn 0;\n}",
     1
 )
 
-old4 = "\tdrv_data_tmp = pdata;\n\tpr_info(\"flash-ic-driver ocp81375 probe succeed\\n\");"
+old_ct_fr = "\t\tpr_info(\"sprd_flash_ocp81375_close_torch_front  idx = %d\\n\",idx);\n\t}\n\treturn 0;\n}"
+assert old_ct_fr in s, "ocp81375 close_torch_front mismatch"
+s = s.replace(
+    old_ct_fr,
+    "\t\tpr_info(\"sprd_flash_ocp81375_close_torch_front  idx = %d\\n\",idx);\n\t}\n\tocp81375_chip_en_set(drv_data, false);\n\treturn 0;\n}",
+    1
+)
+
+old_cpreflash = (
+    "\tif (drv_data->i2c_info) {\n"
+    "\t\tflash_ocp81375_driver_reg_write(drv_data->i2c_info, REG_BOOST_CONFIG, 0x0B);\n"
+    "\t}\n"
+    "\treturn 0;\n"
+    "}"
+)
+assert old_cpreflash in s, "ocp81375 close_preflash mismatch"
+s = s.replace(
+    old_cpreflash,
+    "\tif (drv_data->i2c_info) {\n"
+    "\t\tflash_ocp81375_driver_reg_write(drv_data->i2c_info, REG_BOOST_CONFIG, 0x0B);\n"
+    "\t}\n"
+    "\tocp81375_chip_en_set(drv_data, false);\n"
+    "\treturn 0;\n"
+    "}",
+    1
+)
+
+old_chl = (
+    "\tif (drv_data->i2c_info) {\n"
+    "\t\tret = flash_ocp81375_driver_reg_write(drv_data->i2c_info, FLASH_IC_REG_ENABLE, 0x00);\n"
+    "\t\tpr_info(\"sprd_flash_ocp81375_close_highlight  ret= %d,idx = %d\\n\", ret,idx);\n"
+    "\t}\n"
+    "#ifdef OCP81375_SOFT_TIMEOUT\n"
+    "\tif(1 ==  g_timer_flag)\n"
+    "\t{\n"
+    "\t\thrtimer_cancel(&g_timeOutTimer);\n"
+    "\t\tg_timer_flag = 0;\n"
+    "\t}\n"
+    "#endif\n"
+    "\thighlight_open = 0;\n"
+    "\treturn ret;\n"
+    "}"
+)
+assert old_chl in s, "ocp81375 close_highlight mismatch"
+s = s.replace(
+    old_chl,
+    "\tif (drv_data->i2c_info) {\n"
+    "\t\tret = flash_ocp81375_driver_reg_write(drv_data->i2c_info, FLASH_IC_REG_ENABLE, 0x00);\n"
+    "\t\tocp81375_reg_value[FLASH_IC_REG_ENABLE] = 0x0;\n"
+    "\t\tpr_info(\"sprd_flash_ocp81375_close_highlight  ret= %d,idx = %d\\n\", ret,idx);\n"
+    "\t}\n"
+    "#ifdef OCP81375_SOFT_TIMEOUT\n"
+    "\tif(1 ==  g_timer_flag)\n"
+    "\t{\n"
+    "\t\thrtimer_cancel(&g_timeOutTimer);\n"
+    "\t\tg_timer_flag = 0;\n"
+    "\t}\n"
+    "#endif\n"
+    "\thighlight_open = 0;\n"
+    "\tocp81375_chip_en_set(drv_data, false);\n"
+    "\treturn ret;\n"
+    "}",
+    1
+)
+
+# Fall back "flash-ic" -> "sprd,flash-ic" for FreeYond M5A stock DTBO
+old_ic = "\tret = of_property_read_u32(dev->of_node, \"flash-ic\", &j);\n\tif (ret || j != 81375)\n\t\treturn -ENODEV;"
+assert old_ic in s, "ocp81375 flash-ic property mismatch"
+s = s.replace(
+    old_ic,
+    "\tret = of_property_read_u32(dev->of_node, \"flash-ic\", &j);\n"
+    "\tif (ret)\n"
+    "\t\tret = of_property_read_u32(dev->of_node, \"sprd,flash-ic\", &j);\n"
+    "\tif (ret || j != 81375)\n"
+    "\t\treturn -ENODEV;",
+    1
+)
+
+# Request optional flash-chip-en-gpios and drive HIGH + settle before REG_DEVICE_ID (0x0C) read
+old5 = "\tflash_ocp81375_driver_reg_read(client, REG_DEVICE_ID, &device_id);\n\tif(device_id  != OCP81375_DEVICE_ID){\n\t\tpr_err(\"device id not match!,id = %d\\n\",device_id);\n\t\tgoto exit;\n\t}"
+assert old5 in s, "ocp81375 device_id mismatch"
+s = s.replace(
+    old5,
+    "\tpdata->chip_en_gpio = of_get_named_gpio(dev->of_node, \"flash-chip-en-gpios\", 0);\n"
+    "\tif (gpio_is_valid(pdata->chip_en_gpio)) {\n"
+    "\t\tif (devm_gpio_request_one(dev, pdata->chip_en_gpio, GPIOF_OUT_INIT_HIGH, \"flash-chip-en\"))\n"
+    "\t\t\tpdata->chip_en_gpio = -EINVAL;\n"
+    "\t\telse\n"
+    "\t\t\tusleep_range(2000, 3000);\n"
+    "\t}\n"
+    "\tflash_ocp81375_driver_reg_read(client, REG_DEVICE_ID, &device_id);\n"
+    "\tif(device_id  != OCP81375_DEVICE_ID){\n"
+    "\t\tpr_err(\"device id not match!,id = 0x%x\\n\",device_id);\n"
+    "\t\tret = -ENODEV;\n"
+    "\t\tgoto exit;\n"
+    "\t}",
+    1
+)
+
+# Default flash-idx to LED1_BK (1) when absent in DTBO (e.g. FreeYond M5A)
+old_idx = (
+    "\tret = of_property_read_u32(dev->of_node, \"flash-idx\", &pdata->flash_cfg.flash_idx);\n"
+    "\tif (ret){\n"
+    "\t\tpdata->flash_cfg.flash_idx = 0;\n"
+    "\t\tpr_err(\"flash-idx no cfg\\n\");\n"
+    "\t\tgoto exit;\n"
+    "\t}"
+)
+assert old_idx in s, "ocp81375 flash-idx mismatch"
+s = s.replace(
+    old_idx,
+    "\tret = of_property_read_u32(dev->of_node, \"flash-idx\", &pdata->flash_cfg.flash_idx);\n"
+    "\tif (ret) {\n"
+    "\t\tpdata->flash_cfg.flash_idx = LED1_BK;\n"
+    "\t\tret = 0;\n"
+    "\t\tpr_info(\"flash-idx no cfg, defaulting to LED1_BK (%u)\\n\", LED1_BK);\n"
+    "\t}",
+    1
+)
+
+old4 = "\tdrv_data_tmp = pdata;\n\tpr_info(\"flash-ic-driver ocp81375 probe succeed\\n\");\n\treturn 0;\nexit:\n\tpr_info(\"flash-ic-driver ocp81375 probe failed\\n\");"
 assert old4 in s, "ocp81375 probe mismatch"
 s = s.replace(
     old4,
@@ -1326,20 +1706,18 @@ s = s.replace(
     "\tocp81375_reg_value[REG_TORCH_CURRENT_LED1] = led1_level_torch[7];\n"
     "\tocp81375_reg_value[REG_TORCH_CURRENT_LED2] = led2_level_torch[7];\n"
     "\tdrv_data_tmp = pdata;\n"
-    "\tpr_info(\"flash-ic-driver ocp81375 probe succeed\\n\");",
-    1
-)
-
-old5 = "\tif(device_id  != OCP81375_DEVICE_ID){\n\t\tpr_err(\"device id not match!,id = %d\\n\",device_id);\n\t\tgoto exit;\n\t}"
-assert old5 in s, "ocp81375 device_id mismatch"
-s = s.replace(
-    old5,
-    "\tif(device_id  != OCP81375_DEVICE_ID){\n\t\tpr_err(\"device id not match!,id = 0x%x\\n\",device_id);\n\t\tret = -ENODEV;\n\t\tgoto exit;\n\t}",
+    "\tocp81375_chip_en_set(pdata, false);\n"
+    "\tpr_info(\"flash-ic-driver ocp81375 probe succeed\\n\");\n"
+    "\treturn 0;\n"
+    "exit:\n"
+    "\tif (gpio_is_valid(pdata->chip_en_gpio))\n"
+    "\t\tgpio_direction_output(pdata->chip_en_gpio, 0);\n"
+    "\tpr_info(\"flash-ic-driver ocp81375 probe failed\\n\");",
     1
 )
 
 open(p, "w").write(s)
-print("Patched flash_ic_ocp81375_drv.c: default torch tables + flash-torch-en-gpios + -ENODEV on ID mismatch")
+print("Patched flash_ic_ocp81375_drv.c: sprd,flash-ic fallback + flash-chip-en-gpios + LED1_BK default + torch tables")
 PYEOF
 fi
 
@@ -1424,36 +1802,538 @@ print("Patched flash_ic_aw36515_drv.c: LED2 current regs + defaults + OCP81375 y
 PYEOF
 fi
 
-# 4c-4) Fix video flashing dots/cache speckles in sprd-vpu/common_drv.c:
-# Stock X6525 Android 13 OMX codec leaves mapdata->need_cache_sync=0 (5.4 vsp_common.c
-# always called dma_buf_attach + dma_buf_map_attachment unconditionally). Skipping it
-# in 5.15 leaves dirty CPU cache lines that evict onto VPU-decoded YUV frames as dots.
-VPU_COMMON_C="$MODULES_DIR/kernel5.15/video/sprd-vpu/common_drv.c"
-if [ -f "$VPU_COMMON_C" ] && ! grep -q 'X6525: always sync VPU dmabuf' "$VPU_COMMON_C"; then
-  python3 - "$VPU_COMMON_C" <<'PYEOF'
+# 4c-4) Screen Recorder & VPU ABI v2 fix (sprd-vpu/sprd_vpu.h, sprd_vpu.c, common_drv.c):
+#  - Preserve unconditional dma_buf attach/map cache sync (fixes video flashing dots).
+#  - Support all 3 GET_IOVA/FREE_IOVA ABI layouts cleanly without overrunning user buffers:
+#      32-byte native (VPU_GET_IOVA/FREE_IOVA), 24-byte 5.4 legacy (VPU_GET_IOVA_V54/FREE_IOVA_V54),
+#      and 12-byte 32-bit compat (COMPAT_VPU_GET_IOVA/FREE_IOVA).
+#  - Implement VPU_SET_CODEC_ID, VPU_SET_SCENE, and VPU_GET_SCENE in sprd_vpu.c.
+#  - Use (*dmabuf)->size in vsp_get_dmabuf() so non-system gralloc/Surface buffers work cleanly.
+VPU_DIR="$MODULES_DIR/kernel5.15/video/sprd-vpu"
+VPU_H="$VPU_DIR/sprd_vpu.h"
+VPU_C="$VPU_DIR/sprd_vpu.c"
+VPU_COMMON_C="$VPU_DIR/common_drv.c"
+if [ -f "$VPU_H" ] && [ -f "$VPU_C" ] && [ -f "$VPU_COMMON_C" ] && ! grep -q 'X6525_VPU_ABI_V2' "$VPU_H"; then
+  python3 - "$VPU_H" "$VPU_C" "$VPU_COMMON_C" <<'PYEOF'
 import sys
-p = sys.argv[1]
-s = open(p, "r").read().replace("\r\n", "\n")
+p_h, p_c, p_common = sys.argv[1], sys.argv[2], sys.argv[3]
+
+# --- 1. sprd_vpu.h: add 24-byte 5.4 legacy & 12-byte 32-bit compat IOVA structs/ioctls ---
+sh = open(p_h, "r").read().replace("\r\n", "\n")
+old_h = (
+    "struct iommu_map_data {\n"
+    "\tint fd;\n"
+    "\tuint64_t size;\n"
+    "\tuint64_t iova_addr;\n"
+    "\tuint8_t  need_cache_sync;\n"
+    "};\n"
+)
+new_h = old_h + (
+    "\n"
+    "/* X6525_VPU_ABI_V2: 24-byte 5.4 legacy + 12-byte 32-bit compat IOVA ABI */\n"
+    "struct iommu_map_data_v54 {\n"
+    "\tint fd;\n"
+    "\tuint64_t size;\n"
+    "\tuint64_t iova_addr;\n"
+    "};\n"
+    "#define VPU_GET_IOVA_V54   _IOWR(SPRD_VPU_IOCTL_MAGIC, 11, struct iommu_map_data_v54)\n"
+    "#define VPU_FREE_IOVA_V54  _IOW(SPRD_VPU_IOCTL_MAGIC, 12, struct iommu_map_data_v54)\n"
+    "\n"
+    "#ifdef __KERNEL__\n"
+    "#ifdef CONFIG_COMPAT\n"
+    "struct compat_iommu_map_data {\n"
+    "\tcompat_int_t fd;\n"
+    "\tcompat_size_t size;\n"
+    "\tcompat_ulong_t iova_addr;\n"
+    "};\n"
+    "#define COMPAT_VPU_GET_IOVA   _IOWR(SPRD_VPU_IOCTL_MAGIC, 11, struct compat_iommu_map_data)\n"
+    "#define COMPAT_VPU_FREE_IOVA  _IOW(SPRD_VPU_IOCTL_MAGIC, 12, struct compat_iommu_map_data)\n"
+    "#endif\n"
+    "#endif\n"
+)
+assert old_h in sh, "sprd_vpu.h struct iommu_map_data mismatch"
+sh = sh.replace(old_h, new_h, 1)
+open(p_h, "w").write(sh)
+
+# --- 2. common_drv.c: compat_vpu_ioctl (12B), vsp_get_dmabuf size, get_iova no copy_to_user ---
+sc = open(p_common, "r").read().replace("\r\n", "\n")
+
+old_compat = (
+    "#ifdef CONFIG_COMPAT\n"
+    "long compat_vpu_ioctl(struct file *filp, unsigned int cmd,\n"
+    "\t\t\t     unsigned long arg)\n"
+    "{\n"
+    "\tif (!filp->f_op->unlocked_ioctl)\n"
+    "\t\treturn -ENOTTY;\n"
+    "\n"
+    "\treturn filp->f_op->unlocked_ioctl(filp, cmd, (unsigned long)\n"
+    "\t\t\t\t\t\t  compat_ptr(arg));\n"
+    "}\n"
+    "#endif"
+)
+new_compat = (
+    "#ifdef CONFIG_COMPAT\n"
+    "long compat_vpu_ioctl(struct file *filp, unsigned int cmd,\n"
+    "\t\t\t     unsigned long arg)\n"
+    "{\n"
+    "\tif (!filp->f_op->unlocked_ioctl)\n"
+    "\t\treturn -ENOTTY;\n"
+    "\n"
+    "\t/* X6525_VPU_ABI_V2: 12-byte 32-bit compat GET_IOVA / FREE_IOVA */\n"
+    "\tswitch (cmd) {\n"
+    "\tcase COMPAT_VPU_GET_IOVA: {\n"
+    "\t\tstruct vpu_fp *vpu_fp = filp->private_data;\n"
+    "\t\tstruct vpu_platform_data *data;\n"
+    "\t\tstruct compat_iommu_map_data data32;\n"
+    "\t\tstruct iommu_map_data mapdata;\n"
+    "\t\tint ret;\n"
+    "\n"
+    "\t\tif (!vpu_fp || !vpu_fp->dev_data)\n"
+    "\t\t\treturn -EINVAL;\n"
+    "\t\tdata = vpu_fp->dev_data;\n"
+    "\t\tif (copy_from_user(&data32, compat_ptr(arg), sizeof(data32)))\n"
+    "\t\t\treturn -EFAULT;\n"
+    "\t\tif (data32.fd < 0)\n"
+    "\t\t\treturn -EINVAL;\n"
+    "\t\tmemset(&mapdata, 0, sizeof(mapdata));\n"
+    "\t\tmapdata.fd = data32.fd;\n"
+    "\t\tmapdata.size = data32.size;\n"
+    "\t\tmapdata.iova_addr = data32.iova_addr;\n"
+    "\t\tmapdata.need_cache_sync = 1;\n"
+    "\t\tret = get_iova((void *)vpu_fp, data, &mapdata, NULL);\n"
+    "\t\tif (ret)\n"
+    "\t\t\treturn ret;\n"
+    "\t\tdata32.fd = mapdata.fd;\n"
+    "\t\tdata32.size = (compat_size_t)mapdata.size;\n"
+    "\t\tdata32.iova_addr = (compat_ulong_t)mapdata.iova_addr;\n"
+    "\t\tif (copy_to_user(compat_ptr(arg), &data32, sizeof(data32))) {\n"
+    "\t\t\tfree_iova((void *)vpu_fp, data, &mapdata);\n"
+    "\t\t\treturn -EFAULT;\n"
+    "\t\t}\n"
+    "\t\treturn 0;\n"
+    "\t}\n"
+    "\tcase COMPAT_VPU_FREE_IOVA: {\n"
+    "\t\tstruct vpu_fp *vpu_fp = filp->private_data;\n"
+    "\t\tstruct vpu_platform_data *data;\n"
+    "\t\tstruct compat_iommu_map_data data32;\n"
+    "\t\tstruct iommu_map_data ummapdata;\n"
+    "\n"
+    "\t\tif (!vpu_fp || !vpu_fp->dev_data)\n"
+    "\t\t\treturn -EINVAL;\n"
+    "\t\tdata = vpu_fp->dev_data;\n"
+    "\t\tif (copy_from_user(&data32, compat_ptr(arg), sizeof(data32)))\n"
+    "\t\t\treturn -EFAULT;\n"
+    "\t\tif (data32.fd < 0)\n"
+    "\t\t\treturn -EINVAL;\n"
+    "\t\tmemset(&ummapdata, 0, sizeof(ummapdata));\n"
+    "\t\tummapdata.fd = data32.fd;\n"
+    "\t\tummapdata.size = data32.size;\n"
+    "\t\tummapdata.iova_addr = data32.iova_addr;\n"
+    "\t\tummapdata.need_cache_sync = 1;\n"
+    "\t\treturn free_iova((void *)vpu_fp, data, &ummapdata);\n"
+    "\t}\n"
+    "\tdefault:\n"
+    "\t\treturn filp->f_op->unlocked_ioctl(filp, cmd, (unsigned long)\n"
+    "\t\t\t\t\t\t  compat_ptr(arg));\n"
+    "\t}\n"
+    "}\n"
+    "#endif"
+)
+assert old_compat in sc, "common_drv.c compat_vpu_ioctl mismatch"
+sc = sc.replace(old_compat, new_compat, 1)
+
+old_size = "\t*buf = (void *)buffer;\n\t*size = buffer->len;\n"
+new_size = "\t*buf = (void *)buffer;\n\t*size = (*dmabuf)->size;\n"
+assert old_size in sc, "common_drv.c vsp_get_dmabuf size mismatch"
+sc = sc.replace(old_size, new_size, 1)
 
 old_get = "\tif (mapdata->need_cache_sync) {\n\t\tattachment = dma_buf_attach(dmabuf, data->dev);"
-assert old_get in s, "common_drv.c get_iova mismatch"
-s = s.replace(
+assert old_get in sc, "common_drv.c get_iova cache_sync mismatch"
+sc = sc.replace(
     old_get,
     "\t/* X6525: always sync VPU dmabuf (stock 5.4 OMX leaves need_cache_sync=0) */\n"
+    "\t(void)arg;\n"
     "\tmapdata->need_cache_sync = 1;\n" + old_get,
     1
 )
 
+# Remove copy_to_user inside get_iova() so every ioctl caller copies back its exact struct size
+old_ctu = (
+    "\t\tret = copy_to_user((void __user *)arg, (void *)mapdata,\n"
+    "\t\t\t\t\tsizeof(struct iommu_map_data));\n"
+    "\t\tif (ret) {\n"
+    "\t\t\tdev_err(dev, \"fatal error! copy_to_user failed, ret=%d\\n\", ret);\n"
+    "\t\t\tgoto err_copy_to_user;\n"
+    "\t\t}\n"
+)
+assert old_ctu in sc, "common_drv.c get_iova copy_to_user mismatch"
+sc = sc.replace(old_ctu, "", 1)
+
+old_err_ctu = (
+    "err_copy_to_user:\n"
+    "\t\tmutex_lock(&data->map_lock);\n"
+    "\t\tlist_del(&entry->list);\n"
+    "\t\tkfree(entry);\n"
+    "\t\tmutex_unlock(&data->map_lock);\n"
+)
+assert old_err_ctu in sc, "common_drv.c err_copy_to_user label mismatch"
+sc = sc.replace(old_err_ctu, "", 1)
+
 old_free = "\tif (ummapdata->need_cache_sync) {\n\t\tdma_buf_unmap_attachment(entry->attachment, entry->table, DMA_BIDIRECTIONAL);"
-assert old_free in s, "common_drv.c free_iova mismatch"
-s = s.replace(
+assert old_free in sc, "common_drv.c free_iova mismatch"
+sc = sc.replace(
     old_free,
     "\tif (entry->need_cache_sync && entry->attachment && entry->table) {\n\t\tdma_buf_unmap_attachment(entry->attachment, entry->table, DMA_BIDIRECTIONAL);",
     1
 )
+open(p_common, "w").write(sc)
 
-open(p, "w").write(s)
-print("Patched sprd-vpu/common_drv.c: unconditional dma_buf attach/map cache sync (fixes video dots)")
+# --- 3. sprd_vpu.c: 32B/24B IOVA ioctls + VPU_SET_CODEC_ID / VPU_SET_SCENE / VPU_GET_SCENE ---
+sv = open(p_c, "r").read().replace("\r\n", "\n")
+
+old_vpu_hdr = "static long vpu_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)\n{"
+new_vpu_hdr = (
+    "/* X6525_VPU_ABI_V2: scene mode & codec_id state for Screen Recorder / OMX */\n"
+    "static atomic_t vpu_scene_mode = ATOMIC_INIT(0);\n"
+    "static atomic_t vpu_last_codec_id = ATOMIC_INIT(0);\n\n"
+    + old_vpu_hdr
+)
+assert old_vpu_hdr in sv, "sprd_vpu.c vpu_ioctl header mismatch"
+sv = sv.replace(old_vpu_hdr, new_vpu_hdr, 1)
+
+old_vpu_iova = (
+    "\tcase VPU_GET_IOVA:\n"
+    "\t\tret =\n"
+    "\t\t    copy_from_user((void *)&mapdata,\n"
+    "\t\t\t\t   (const void __user *)arg,\n"
+    "\t\t\t\t   sizeof(struct iommu_map_data));\n"
+    "\t\tif (ret) {\n"
+    "\t\t\tdev_err(dev, \"copy mapdata failed, ret %d\\n\", ret);\n"
+    "\t\t\treturn -EFAULT;\n"
+    "\t\t}\n"
+    "\t\tif (mapdata.fd < 0) {\n"
+    "\t\t\tdev_err(dev, \"%s %d, mapdata.fd < 0, INVALID!\\n\", __func__, __LINE__);\n"
+    "\t\t\treturn -EINVAL;\n"
+    "\t\t}\n"
+    "\n"
+    "\t\tret = get_iova((void *)vpu_fp, data, &mapdata, (void __user *)arg);\n"
+    "\n"
+    "\t\tbreak;\n"
+    "\n"
+    "\tcase VPU_FREE_IOVA:\n"
+    "\t\tret =\n"
+    "\t\t    copy_from_user((void *)&ummapdata,\n"
+    "\t\t\t\t   (const void __user *)arg,\n"
+    "\t\t\t\t   sizeof(struct iommu_map_data));\n"
+    "\t\tif (ret) {\n"
+    "\t\t\tdev_err(dev, \"copy ummapdata failed, ret %d\\n\", ret);\n"
+    "\t\t\treturn -EFAULT;\n"
+    "\t\t}\n"
+    "\t\tif (ummapdata.fd < 0) {\n"
+    "\t\t\tdev_err(dev, \"%s %d, ummapdata.fd < 0, INVALID!\\n\", __func__, __LINE__);\n"
+    "\t\t\treturn -EINVAL;\n"
+    "\t\t}\n"
+    "\n"
+    "\t\tret = free_iova((void *)vpu_fp, data, &ummapdata);\n"
+    "\t\tbreak;\n"
+    "\n"
+    "\tcase VPU_SET_CODEC_ID:\n"
+    "\n"
+    "\t\tbreak;\n"
+    "\n"
+    "\tcase VPU_GET_CODEC_COUNTER:\n"
+    "\n"
+    "\t\tput_user((u32)atomic_read(&data->instance_cnt),\n"
+    "\t\t\t(int __user *)arg);\n"
+    "\t\t/*dev_dbg(dev, \"total counter %d\\n\", data->instance_cnt);*/\n"
+    "\t\tbreak;\n"
+    "\n"
+    "\tcase VPU_SET_SCENE:\n"
+    "\n"
+    "\t\tbreak;\n"
+    "\n"
+    "\tcase VPU_GET_SCENE:\n"
+    "\t\tput_user(0, (int __user *)arg);\n"
+    "\t\tdev_dbg(dev, \"VPU_GET_SCENE_MODE %d\\n\", ret);\n"
+    "\t\tbreak;\n"
+)
+new_vpu_iova = (
+    "\tcase VPU_GET_IOVA:\n"
+    "\t\tret =\n"
+    "\t\t    copy_from_user((void *)&mapdata,\n"
+    "\t\t\t\t   (const void __user *)arg,\n"
+    "\t\t\t\t   sizeof(struct iommu_map_data));\n"
+    "\t\tif (ret) {\n"
+    "\t\t\tdev_err(dev, \"copy mapdata failed, ret %d\\n\", ret);\n"
+    "\t\t\treturn -EFAULT;\n"
+    "\t\t}\n"
+    "\t\tif (mapdata.fd < 0) {\n"
+    "\t\t\tdev_err(dev, \"%s %d, mapdata.fd < 0, INVALID!\\n\", __func__, __LINE__);\n"
+    "\t\t\treturn -EINVAL;\n"
+    "\t\t}\n"
+    "\t\tret = get_iova((void *)vpu_fp, data, &mapdata, NULL);\n"
+    "\t\tif (!ret && copy_to_user((void __user *)arg, (void *)&mapdata,\n"
+    "\t\t\t\t\t sizeof(struct iommu_map_data))) {\n"
+    "\t\t\tfree_iova((void *)vpu_fp, data, &mapdata);\n"
+    "\t\t\treturn -EFAULT;\n"
+    "\t\t}\n"
+    "\t\tbreak;\n"
+    "\n"
+    "\tcase VPU_GET_IOVA_V54: {\n"
+    "\t\tstruct iommu_map_data_v54 map54;\n"
+    "\n"
+    "\t\tif (copy_from_user(&map54, (const void __user *)arg, sizeof(map54))) {\n"
+    "\t\t\tdev_err(dev, \"copy map54 failed\\n\");\n"
+    "\t\t\treturn -EFAULT;\n"
+    "\t\t}\n"
+    "\t\tif (map54.fd < 0)\n"
+    "\t\t\treturn -EINVAL;\n"
+    "\t\tmemset(&mapdata, 0, sizeof(mapdata));\n"
+    "\t\tmapdata.fd = map54.fd;\n"
+    "\t\tmapdata.size = map54.size;\n"
+    "\t\tmapdata.iova_addr = map54.iova_addr;\n"
+    "\t\tmapdata.need_cache_sync = 1;\n"
+    "\t\tret = get_iova((void *)vpu_fp, data, &mapdata, NULL);\n"
+    "\t\tif (!ret) {\n"
+    "\t\t\tmap54.fd = mapdata.fd;\n"
+    "\t\t\tmap54.size = mapdata.size;\n"
+    "\t\t\tmap54.iova_addr = mapdata.iova_addr;\n"
+    "\t\t\tif (copy_to_user((void __user *)arg, &map54, sizeof(map54))) {\n"
+    "\t\t\t\tfree_iova((void *)vpu_fp, data, &mapdata);\n"
+    "\t\t\t\treturn -EFAULT;\n"
+    "\t\t\t}\n"
+    "\t\t}\n"
+    "\t\tbreak;\n"
+    "\t}\n"
+    "\n"
+    "\tcase VPU_FREE_IOVA:\n"
+    "\t\tret =\n"
+    "\t\t    copy_from_user((void *)&ummapdata,\n"
+    "\t\t\t\t   (const void __user *)arg,\n"
+    "\t\t\t\t   sizeof(struct iommu_map_data));\n"
+    "\t\tif (ret) {\n"
+    "\t\t\tdev_err(dev, \"copy ummapdata failed, ret %d\\n\", ret);\n"
+    "\t\t\treturn -EFAULT;\n"
+    "\t\t}\n"
+    "\t\tif (ummapdata.fd < 0) {\n"
+    "\t\t\tdev_err(dev, \"%s %d, ummapdata.fd < 0, INVALID!\\n\", __func__, __LINE__);\n"
+    "\t\t\treturn -EINVAL;\n"
+    "\t\t}\n"
+    "\t\tret = free_iova((void *)vpu_fp, data, &ummapdata);\n"
+    "\t\tbreak;\n"
+    "\n"
+    "\tcase VPU_FREE_IOVA_V54: {\n"
+    "\t\tstruct iommu_map_data_v54 unmap54;\n"
+    "\n"
+    "\t\tif (copy_from_user(&unmap54, (const void __user *)arg, sizeof(unmap54))) {\n"
+    "\t\t\tdev_err(dev, \"copy unmap54 failed\\n\");\n"
+    "\t\t\treturn -EFAULT;\n"
+    "\t\t}\n"
+    "\t\tif (unmap54.fd < 0)\n"
+    "\t\t\treturn -EINVAL;\n"
+    "\t\tmemset(&ummapdata, 0, sizeof(ummapdata));\n"
+    "\t\tummapdata.fd = unmap54.fd;\n"
+    "\t\tummapdata.size = unmap54.size;\n"
+    "\t\tummapdata.iova_addr = unmap54.iova_addr;\n"
+    "\t\tummapdata.need_cache_sync = 1;\n"
+    "\t\tret = free_iova((void *)vpu_fp, data, &ummapdata);\n"
+    "\t\tbreak;\n"
+    "\t}\n"
+    "\n"
+    "\tcase VPU_SET_CODEC_ID: {\n"
+    "\t\tunsigned int tmp_codec_id = 0;\n"
+    "\n"
+    "\t\tif (get_user(tmp_codec_id, (unsigned int __user *)arg))\n"
+    "\t\t\treturn -EFAULT;\n"
+    "\t\tatomic_set(&vpu_last_codec_id, (int)tmp_codec_id);\n"
+    "\t\tdev_dbg(dev, \"VPU_SET_CODEC_ID %u\\n\", tmp_codec_id);\n"
+    "\t\tbreak;\n"
+    "\t}\n"
+    "\n"
+    "\tcase VPU_GET_CODEC_COUNTER:\n"
+    "\n"
+    "\t\tput_user((u32)atomic_read(&data->instance_cnt),\n"
+    "\t\t\t(int __user *)arg);\n"
+    "\t\t/*dev_dbg(dev, \"total counter %d\\n\", data->instance_cnt);*/\n"
+    "\t\tbreak;\n"
+    "\n"
+    "\tcase VPU_SET_SCENE: {\n"
+    "\t\tint tmp_scene = 0;\n"
+    "\n"
+    "\t\tif (get_user(tmp_scene, (int __user *)arg))\n"
+    "\t\t\treturn -EFAULT;\n"
+    "\t\tatomic_set(&vpu_scene_mode, tmp_scene);\n"
+    "\t\tdev_dbg(dev, \"VPU_SET_SCENE_MODE %d\\n\", tmp_scene);\n"
+    "\t\tbreak;\n"
+    "\t}\n"
+    "\n"
+    "\tcase VPU_GET_SCENE: {\n"
+    "\t\tint tmp_scene = atomic_read(&vpu_scene_mode);\n"
+    "\n"
+    "\t\tif (put_user(tmp_scene, (int __user *)arg))\n"
+    "\t\t\treturn -EFAULT;\n"
+    "\t\tdev_dbg(dev, \"VPU_GET_SCENE_MODE %d\\n\", tmp_scene);\n"
+    "\t\tbreak;\n"
+    "\t}\n"
+)
+assert old_vpu_iova in sv, "sprd_vpu.c IOVA/codec_id/scene switch mismatch"
+sv = sv.replace(old_vpu_iova, new_vpu_iova, 1)
+open(p_c, "w").write(sv)
+
+print("Patched sprd-vpu: 32B/24B/12B IOVA ABI + dmabuf->size + cache sync + SET_CODEC_ID/SET_SCENE/GET_SCENE")
+PYEOF
+fi
+
+# 4c-5) Fix Camera JPEG photo saving in sprd-jpg (sprd_jpg_common.c & sprd_jpg.c):
+#  - Implement 32-bit COMPAT_JPG_GET_IOVA / COMPAT_JPG_FREE_IOVA (12B <-> 24B) without
+#    overwriting 24 bytes into a 12-byte 32-bit user buffer.
+#  - Use dmabuf->size instead of ((struct system_heap_buffer *)(dmabuf->priv))->len.
+#  - Guard NULL jpg_fp in jpg_isr() before dereferencing jpg_fp->is_clock_enabled.
+JPG_COMMON_C="$MODULES_DIR/kernel5.15/video/sprd-jpg/sprd_jpg_common.c"
+JPG_C="$MODULES_DIR/kernel5.15/video/sprd-jpg/sprd_jpg.c"
+if [ -f "$JPG_COMMON_C" ] && [ -f "$JPG_C" ] && ! grep -q 'X6525_JPG_COMPAT_V2' "$JPG_COMMON_C"; then
+  python3 - "$JPG_COMMON_C" "$JPG_C" <<'PYEOF'
+import sys
+p_common, p_jpg = sys.argv[1], sys.argv[2]
+
+sc = open(p_common, "r").read().replace("\r\n", "\n")
+
+old_compat = (
+    "\tswitch (cmd) {\n"
+    "\tdefault:\n"
+    "\t\treturn filp->f_op->unlocked_ioctl(filp, cmd, (unsigned long)\n"
+    "\t\t\t\t\t\t  compat_ptr(arg));\n"
+    "\t}\n"
+)
+new_compat = (
+    "\t/* X6525_JPG_COMPAT_V2: 32-bit compat GET_IOVA/FREE_IOVA (12B <-> 24B) */\n"
+    "\tswitch (cmd) {\n"
+    "\tcase COMPAT_JPG_GET_IOVA: {\n"
+    "\t\tstruct compat_jpg_iommu_map_data data32;\n"
+    "\t\tstruct jpg_iommu_map_data mapdata;\n"
+    "\n"
+    "\t\tif (!jpg_fp->hw_dev)\n"
+    "\t\t\treturn -EINVAL;\n"
+    "\t\tif (jpg_fp->is_clock_enabled == 0) {\n"
+    "\t\t\tpr_err(\"%s: jpg clk is disabled\\n\", __func__);\n"
+    "\t\t\treturn -EFAULT;\n"
+    "\t\t}\n"
+    "\t\tif (copy_from_user(&data32, compat_ptr(arg), sizeof(data32)))\n"
+    "\t\t\treturn -EFAULT;\n"
+    "\t\tmemset(&mapdata, 0, sizeof(mapdata));\n"
+    "\t\tmapdata.fd = data32.fd;\n"
+    "\t\tmapdata.size = data32.size;\n"
+    "\t\tmapdata.iova_addr = data32.iova_addr;\n"
+    "\t\tret = jpg_get_iova(jpg_fp->hw_dev, &mapdata, NULL);\n"
+    "\t\tif (ret)\n"
+    "\t\t\treturn ret;\n"
+    "\t\tdata32.fd = mapdata.fd;\n"
+    "\t\tdata32.size = (compat_size_t)mapdata.size;\n"
+    "\t\tdata32.iova_addr = (compat_ulong_t)mapdata.iova_addr;\n"
+    "\t\tif (copy_to_user(compat_ptr(arg), &data32, sizeof(data32))) {\n"
+    "\t\t\tjpg_free_iova(jpg_fp->hw_dev, &mapdata);\n"
+    "\t\t\treturn -EFAULT;\n"
+    "\t\t}\n"
+    "\t\treturn 0;\n"
+    "\t}\n"
+    "\tcase COMPAT_JPG_FREE_IOVA: {\n"
+    "\t\tstruct compat_jpg_iommu_map_data data32;\n"
+    "\t\tstruct jpg_iommu_map_data ummapdata;\n"
+    "\n"
+    "\t\tif (!jpg_fp->hw_dev)\n"
+    "\t\t\treturn -EINVAL;\n"
+    "\t\tif (jpg_fp->is_clock_enabled == 0) {\n"
+    "\t\t\tpr_err(\"%s: jpg clk is disabled\\n\", __func__);\n"
+    "\t\t\treturn -EFAULT;\n"
+    "\t\t}\n"
+    "\t\tif (copy_from_user(&data32, compat_ptr(arg), sizeof(data32)))\n"
+    "\t\t\treturn -EFAULT;\n"
+    "\t\tmemset(&ummapdata, 0, sizeof(ummapdata));\n"
+    "\t\tummapdata.fd = data32.fd;\n"
+    "\t\tummapdata.size = data32.size;\n"
+    "\t\tummapdata.iova_addr = data32.iova_addr;\n"
+    "\t\treturn jpg_free_iova(jpg_fp->hw_dev, &ummapdata);\n"
+    "\t}\n"
+    "\tdefault:\n"
+    "\t\treturn filp->f_op->unlocked_ioctl(filp, cmd, (unsigned long)\n"
+    "\t\t\t\t\t\t  compat_ptr(arg));\n"
+    "\t}\n"
+)
+assert old_compat in sc, "sprd_jpg_common.c compat_jpg_ioctl switch mismatch"
+sc = sc.replace(old_compat, new_compat, 1)
+
+old_sz = "\t\tiommu_map_data.iova_size = ((struct system_heap_buffer *)(dmabuf->priv))->len;\n"
+new_sz = "\t\tiommu_map_data.iova_size = dmabuf->size;\n"
+assert old_sz in sc, "sprd_jpg_common.c dmabuf->priv len mismatch"
+sc = sc.replace(old_sz, new_sz, 1)
+
+old_ctu1 = (
+    "\t\t\tret =\n"
+    "\t\t\t    copy_to_user((void __user *)arg,\n"
+    "\t\t\t\t\t (void *)mapdata,\n"
+    "\t\t\t\t\t sizeof(struct jpg_iommu_map_data));\n"
+    "\t\t\tif (ret) {\n"
+    "\t\t\t\tpr_err(\"fatal error! copy_to_user failed, ret=%d\\n\", ret);\n"
+    "\t\t\t\tgoto err_copy_to_user;\n"
+    "\t\t\t}\n"
+)
+new_ctu1 = (
+    "\t\t\tif (arg) {\n"
+    "\t\t\t\tret =\n"
+    "\t\t\t\t    copy_to_user((void __user *)arg,\n"
+    "\t\t\t\t\t\t (void *)mapdata,\n"
+    "\t\t\t\t\t\t sizeof(struct jpg_iommu_map_data));\n"
+    "\t\t\t\tif (ret) {\n"
+    "\t\t\t\t\tpr_err(\"fatal error! copy_to_user failed, ret=%d\\n\", ret);\n"
+    "\t\t\t\t\tiommu_ummap_data.iova_addr = iommu_map_data.iova_addr;\n"
+    "\t\t\t\t\tiommu_ummap_data.iova_size = iommu_map_data.iova_size;\n"
+    "\t\t\t\t\tiommu_ummap_data.ch_type = SPRD_IOMMU_FM_CH_RW;\n"
+    "\t\t\t\t\tiommu_ummap_data.buf = NULL;\n"
+    "\t\t\t\t\tgoto err_copy_to_user;\n"
+    "\t\t\t\t}\n"
+    "\t\t\t}\n"
+)
+assert old_ctu1 in sc, "sprd_jpg_common.c jpg_get_iova copy_to_user mismatch"
+sc = sc.replace(old_ctu1, new_ctu1, 1)
+
+old_ctu2 = (
+    "\t} else {\n"
+    "\t\tret =\n"
+    "\t\t    copy_to_user((void __user *)arg,\n"
+    "\t\t\t\t (void *)mapdata,\n"
+    "\t\t\t\t sizeof(struct jpg_iommu_map_data));\n"
+)
+new_ctu2 = (
+    "\t} else if (arg) {\n"
+    "\t\tret =\n"
+    "\t\t    copy_to_user((void __user *)arg,\n"
+    "\t\t\t\t (void *)mapdata,\n"
+    "\t\t\t\t sizeof(struct jpg_iommu_map_data));\n"
+)
+assert old_ctu2 in sc, "sprd_jpg_common.c jpg_get_iova else copy_to_user mismatch"
+sc = sc.replace(old_ctu2, new_ctu2, 1)
+
+open(p_common, "w").write(sc)
+
+sj = open(p_jpg, "r").read().replace("\r\n", "\n")
+old_isr = (
+    "\tstruct jpg_fh *jpg_fp = hw_dev.jpg_fp;\n"
+    "\n"
+    "\tif (jpg_fp->is_clock_enabled == 0) {\n"
+)
+new_isr = (
+    "\tstruct jpg_fh *jpg_fp = hw_dev.jpg_fp;\n"
+    "\n"
+    "\tif (!jpg_fp)\n"
+    "\t\treturn IRQ_NONE;\n"
+    "\n"
+    "\tif (jpg_fp->is_clock_enabled == 0) {\n"
+)
+assert old_isr in sj, "sprd_jpg.c jpg_isr mismatch"
+sj = sj.replace(old_isr, new_isr, 1)
+open(p_jpg, "w").write(sj)
+
+print("Patched sprd-jpg: 32-bit COMPAT_JPG_GET/FREE_IOVA + dmabuf->size + jpg_isr NULL guard")
 PYEOF
 fi
 
@@ -1628,9 +2508,114 @@ print("Patched sprd-headset-sc2730.c: extcon jack reporting + MDET wait + 3-pole
 PYEOF
 fi
 
+SC2730_CODEC_C="$MODULES_DIR/kernel5.15/audio/sprd/codec/sprd/sc2730/codec/sprd-codec.c"
+if [ -f "$SC2730_CODEC_C" ] && ! grep -q 'X6525_AUDIO_MAX_VOL' "$SC2730_CODEC_C"; then
+  python3 - "$SC2730_CODEC_C" <<'PYEOF'
+import sys
+p = sys.argv[1]
+s = open(p, "r").read().replace("\r\n", "\n")
+
+old_pabst = (
+    "\t\t /* defaut is 0x5A->6v, 0x49 ->5.5v */\n"
+    "\t\tvalue = PABST_V(0x49) | PABST_VADJ_TRIG;\n"
+)
+new_pabst = (
+    "\t\t /* X6525_AUDIO_MAX_VOL: restore 6.0 V stock default (0x5A vs 0x49 5.5 V) */\n"
+    "\t\tvalue = PABST_V(0x5A) | PABST_VADJ_TRIG;\n"
+)
+assert old_pabst in s, "sprd-codec.c PABST_V(0x49) mismatch"
+s = s.replace(old_pabst, new_pabst, 1)
+
+old_pa_d = (
+    "\tif (on)\n"
+    "\t\tsprd_codec_psg_state_init(codec);\n"
+    "\telse\n"
+    "\t\tsprd_codec_psg_state_exit(codec);\n"
+    "\tsprd_codec_intc_enable(on, FGU_LOW_LIMIT_INT_EN |\n"
+    "\t\t\t       FGU_HIGH_LIMIT_INT_EN);\n"
+    "\tsnd_soc_component_update_bits(codec, SOC_REG(ANA_DCL2), FGU_DIG_EN,\n"
+    "\t\t\t    on ? FGU_DIG_EN : 0);\n"
+)
+new_pa_d = (
+    "\tif (on) {\n"
+    "\t\tsnd_soc_component_update_bits(codec, SOC_REG(ANA_DCL2), FGU_DIG_EN,\n"
+    "\t\t\t\t\t      FGU_DIG_EN);\n"
+    "\t\tusleep_range(500, 1000);\n"
+    "\t\tsprd_codec_psg_state_init(codec);\n"
+    "\t\tsprd_codec_intc_enable(on, FGU_LOW_LIMIT_INT_EN |\n"
+    "\t\t\t\t       FGU_HIGH_LIMIT_INT_EN);\n"
+    "\t} else {\n"
+    "\t\tsprd_codec_intc_enable(on, FGU_LOW_LIMIT_INT_EN |\n"
+    "\t\t\t\t       FGU_HIGH_LIMIT_INT_EN);\n"
+    "\t\tsprd_codec_psg_state_exit(codec);\n"
+    "\t\tsnd_soc_component_update_bits(codec, SOC_REG(ANA_DCL2), FGU_DIG_EN, 0);\n"
+    "\t}\n"
+)
+assert old_pa_d in s, "sprd-codec.c sprd_codec_pa_d_en mismatch"
+s = s.replace(old_pa_d, new_pa_d, 1)
+
+old_psg = (
+    "\tif (vbatt > fgu->vh)\n"
+    "\t\tstate = PSG_STATE_BOOST_LARGE_GAIN;\n"
+)
+new_psg = (
+    "\tif (vbatt == 0 || vbatt > fgu->vh)\n"
+    "\t\tstate = PSG_STATE_BOOST_LARGE_GAIN;\n"
+)
+assert old_psg in s, "sprd-codec.c sprd_codec_psg_state_init mismatch"
+s = s.replace(old_psg, new_psg, 1)
+
+old_pga = (
+    "\tif (sprd_codec->psg_state > PSG_STATE_BOOST_LARGE_GAIN)\n"
+    "\t\tucontrol->value.integer.value[0] = sprd_codec->spk_fall_dg;\n"
+)
+new_pga = (
+    "\tif (sprd_codec->psg_state > PSG_STATE_BOOST_LARGE_GAIN &&\n"
+    "\t    sprd_codec->spk_fall_dg > 0)\n"
+    "\t\tucontrol->value.integer.value[0] = sprd_codec->spk_fall_dg;\n"
+)
+assert old_pga in s, "sprd-codec.c sprd_codec_spk_pga_put mismatch"
+s = s.replace(old_pga, new_pga, 1)
+
+open(p, "w").write(s)
+print("Patched sprd-codec.c: PABST_V 6.0V + FGU_DIG_EN order + vbatt==0 LARGE_GAIN + spk_fall_dg>0 guard")
+PYEOF
+fi
+
 CARD_HOOK_C="$MODULES_DIR/kernel5.15/audio/sprd/machine/sprd_card/sprd-asoc-card-utils-hook.c"
-if [ -f "$CARD_HOOK_C" ]; then
-  sed -i 's/#define GENERAL_SPK_MODE 10/#define GENERAL_SPK_MODE 16/' "$CARD_HOOK_C"
+if [ -f "$CARD_HOOK_C" ] && ! grep -q 'X6525_AUDIO_MAX_VOL' "$CARD_HOOK_C"; then
+  python3 - "$CARD_HOOK_C" <<'PYEOF'
+import sys
+p = sys.argv[1]
+s = open(p, "r").read().replace("\r\n", "\n")
+
+if "#define GENERAL_SPK_MODE 10" in s:
+    s = s.replace("#define GENERAL_SPK_MODE 10", "#define GENERAL_SPK_MODE 16", 1)
+
+old_pulse = (
+    "\tspin_lock_irqsave(lock, flags);\n"
+    "\tfor (i = 1; i < mode; i++) {\n"
+)
+new_pulse = (
+    "\tspin_lock_irqsave(lock, flags);\n"
+    "\t/* X6525_AUDIO_MAX_VOL: ensure clean LOW->HIGH start so mode=13 latches full gain */\n"
+    "\tif (gpio_get_value(gpio) == EN_LEVEL) {\n"
+    "\t\tgpio_set_value(gpio, !EN_LEVEL);\n"
+    "\t\tudelay(500);\n"
+    "\t}\n"
+    "\tfor (i = 1; i < mode; i++) {\n"
+)
+assert old_pulse in s, "sprd-asoc-card-utils-hook.c hook_gpio_pulse_control mismatch"
+s = s.replace(old_pulse, new_pulse, 1)
+
+old_init = '\t{"general_speaker", hook_general_spk, EN_LEVEL},\n'
+new_init = '\t{"general_speaker", hook_general_spk, !EN_LEVEL},\n'
+assert old_init in s, "sprd-asoc-card-utils-hook.c ext_hook_arr general_speaker mismatch"
+s = s.replace(old_init, new_init, 1)
+
+open(p, "w").write(s)
+print("Patched sprd-asoc-card-utils-hook.c: GENERAL_SPK_MODE=16 + GPIOF_INIT_LOW + pre-pulse LOW reset")
+PYEOF
 fi
 
 # 4e) Inject /dev/ion + /dev/sprd_ion -> dma_heap compatibility bridge into sprd-dmabuf.c
@@ -2291,9 +3276,10 @@ if [ -f "$MALI_QOGIRL6" ]; then
     -e 's/printk(KERN_ERR "mali GPU_DVFS /pr_debug("mali GPU_DVFS /g' \
     -e 's/printk(KERN_INFO "GPU_DVFS /pr_debug("GPU_DVFS /g' \
     "$MALI_QOGIRL6"
-  # Tier-2 GPU OC (900 MHz @ 850 mV strict cap): Top-DVFS Gear 3 = 0x110 (850 mV,
-  # shared DCDC_MODEM rail safety), HW slot >=5 mux/div copy + Gear 3 mapping, and
-  # glitch-free twpll-768m parking before dynamic clk_set_rate(gpll, ...).
+  # Tier-2 GPU OC v2 (900 MHz @ 850 mV strict cap): Top-DVFS Gear 3 = 0x110 (850 mV,
+  # shared DCDC_MODEM rail safety), HW slot >=5 mux/div copy + Gear 3 mapping,
+  # glitch-free twpll-768m parking, gpu_oc_max_khz/gpu_oc_fallback params, ThermFlow
+  # 82C/75C hysteresis cap, 3-strike GPLL fallback latch, and PulseCore GPU OC callback.
   python3 - "$MALI_QOGIRL6" <<'PYEOF'
 import sys
 
@@ -2302,7 +3288,7 @@ s = open(p, "r").read()
 
 marker = "X6525_TIER2_GPU_OC"
 if marker in s:
-    for req in ("gpu_gpll_rate_khz", "gpu_oc_enabled", "have_map4", "mali_park_and_set_gpll", "mali_sync_gpll_rate_khz"):
+    for req in ("gpu_gpll_rate_khz", "gpu_oc_enabled", "gpu_oc_max_khz", "gpu_oc_fallback", "mali_park_and_set_gpll", "mali_get_effective_max_khz", "pulsecore_register_gpu_oc_cap_cb"):
         if req not in s:
             raise SystemExit(f"ERROR: partial {marker} patch detected (missing {req}) in {p}")
     print(f"[OK] {marker} already applied to {p}")
@@ -2310,7 +3296,17 @@ if marker in s:
 
 hunks = [
     (
-        "state tracking",
+        "pulsecore header",
+        """#include <gpu,qogirl6-regs.h>
+#include <gpu,qogirl6-mask.h>""",
+        """#include <gpu,qogirl6-regs.h>
+#include <gpu,qogirl6-mask.h>
+#ifdef CONFIG_PULSECORE
+#include <linux/pulsecore.h>
+#endif""",
+    ),
+    (
+        "state tracking + OC cap/thermal/fallback + PulseCore CB",
         """DEFINE_SEMAPHORE(gpu_dfs_sem);
 static struct gpu_dvfs_context gpu_dvfs_ctx=
 {
@@ -2328,9 +3324,13 @@ static struct gpu_dvfs_context gpu_dvfs_ctx=
 \t.sem=&gpu_dfs_sem,
 };
 
-/* X6525_TIER2_GPU_OC: dynamic GPLL rate + Gear 3 (850 mV cap) state */
+/* X6525_TIER2_GPU_OC: dynamic GPLL rate + Gear 3 (850 mV cap) + v2 cap/thermal/fallback state */
 static u32 gpu_gpll_rate_khz;
 static bool gpu_oc_enabled;
+static unsigned int gpu_oc_max_khz = 900000;
+static unsigned int gpu_oc_fallback;
+static unsigned int gpu_oc_fail_streak;
+static bool gpu_oc_thermal_capped;
 
 static void mali_sync_gpll_rate_khz(void)
 {
@@ -2341,6 +3341,54 @@ static void mali_sync_gpll_rate_khz(void)
 \trate_hz = clk_get_rate(gpu_dvfs_ctx.gpu_clk_src[4]);
 \tif (rate_hz)
 \t\tgpu_gpll_rate_khz = (u32)(rate_hz / FREQ_KHZ);
+}
+
+static void mali_note_gpll_result(int ret)
+{
+\tif (ret == 0) {
+\t\tgpu_oc_fail_streak = 0;
+\t\treturn;
+\t}
+\tif (gpu_oc_fail_streak < 3)
+\t\tgpu_oc_fail_streak++;
+\tif (gpu_oc_fail_streak >= 3 && !READ_ONCE(gpu_oc_fallback)) {
+\t\tWRITE_ONCE(gpu_oc_fallback, 1);
+\t\tWRITE_ONCE(gpu_oc_max_khz, 850000);
+\t\tpr_warn("mali: %u consecutive GPLL OC failures; latching fallback to 850000 kHz\\n",
+\t\t\tgpu_oc_fail_streak);
+\t}
+}
+
+static u32 mali_get_effective_max_khz(void)
+{
+\tu32 eff = READ_ONCE(gpu_oc_max_khz);
+
+\tif (eff != 850000 && eff != 900000)
+\t\teff = 850000;
+\tif (READ_ONCE(gpu_oc_fallback))
+\t\teff = 850000;
+#ifdef CONFIG_PULSECORE
+\t{
+\t\tint temp_mc = pulsecore_thermflow_gpu_temp_mc();
+
+\t\tif (!gpu_oc_thermal_capped && temp_mc >= 82000)
+\t\t\tgpu_oc_thermal_capped = true;
+\t\telse if (gpu_oc_thermal_capped && temp_mc > 0 && temp_mc < 75000)
+\t\t\tgpu_oc_thermal_capped = false;
+\t\tif (gpu_oc_thermal_capped && eff > 850000)
+\t\t\teff = 850000;
+\t}
+#endif
+\treturn eff;
+}
+
+static int mali_clamp_opp_index(int index, u32 max_khz)
+{
+\tif (index < 0 || index >= gpu_dvfs_ctx.freq_list_len)
+\t\treturn index;
+\twhile (index > 0 && (u32)gpu_dvfs_ctx.freq_list[index].freq > max_khz)
+\t\tindex--;
+\treturn index;
 }
 
 static int mali_park_and_set_gpll(u32 target_khz, int *park_slot_out)
@@ -2406,6 +3454,7 @@ static int mali_park_and_set_gpll(u32 target_khz, int *park_slot_out)
 \t\t\t(have_gpll_sel && cur_sel == gpll_sel))) {
 \t\tpr_err("mali: hw dvfs park timed out (sel=%u have_sel=%d busy=%d st=0x%x) after 500us, aborting gpll retune\\n",
 \t\t       cur_sel, have_cur_sel ? 1 : 0, last_busy ? 1 : 0, st_dbg);
+\t\tmali_note_gpll_result(-ETIMEDOUT);
 \t\treturn -ETIMEDOUT;
 \t}
 
@@ -2413,11 +3462,92 @@ static int mali_park_and_set_gpll(u32 target_khz, int *park_slot_out)
 \t\t\t   (unsigned long)target_khz * FREQ_KHZ);
 \tif (ret) {
 \t\tmali_sync_gpll_rate_khz();
+\t\tmali_note_gpll_result(ret);
 \t\treturn ret;
 \t}
 \tgpu_gpll_rate_khz = target_khz;
+\tmali_note_gpll_result(0);
 \treturn 0;
-}""",
+}
+
+static int mali_set_gpu_oc_max_khz(u32 khz)
+{
+\tif (khz != 850000 && khz != 900000)
+\t\treturn -EINVAL;
+\tif (READ_ONCE(gpu_oc_fallback) && khz > 850000)
+\t\treturn -EPERM;
+\tWRITE_ONCE(gpu_oc_max_khz, khz);
+\tif (gpu_oc_enabled && gpu_dvfs_ctx.freq_list) {
+\t\tdown(gpu_dvfs_ctx.sem);
+\t\tif (gpu_dvfs_ctx.freq_cur &&
+\t\t    (u32)gpu_dvfs_ctx.freq_cur->freq > khz) {
+\t\t\tint clamped = mali_clamp_opp_index(gpu_dvfs_ctx.cur_index, khz);
+\t\t\tstruct gpu_freq_info *target = &gpu_dvfs_ctx.freq_list[clamped];
+
+\t\t\tif (gpu_dvfs_ctx.gpu_power_on && gpu_dvfs_ctx.gpu_clock_on) {
+\t\t\t\tif (gpu_dvfs_ctx.gpu_clk_num > 4 &&
+\t\t\t\t    target->clk_src == gpu_dvfs_ctx.gpu_clk_src[4] &&
+\t\t\t\t    (u32)target->freq != gpu_gpll_rate_khz) {
+\t\t\t\t\tint park_slot = 0;
+
+\t\t\t\t\tif (!mali_park_and_set_gpll((u32)target->freq, &park_slot)) {
+\t\t\t\t\t\tregmap_update_bits(gpu_dvfs_ctx.dvfs_index_cfg.regmap_ptr,
+\t\t\t\t\t\t\t\t   gpu_dvfs_ctx.dvfs_index_cfg.args[0],
+\t\t\t\t\t\t\t\t   gpu_dvfs_ctx.dvfs_index_cfg.args[1],
+\t\t\t\t\t\t\t\t   target->dvfs_index);
+\t\t\t\t\t} else {
+\t\t\t\t\t\tclamped = park_slot;
+\t\t\t\t\t\ttarget = &gpu_dvfs_ctx.freq_list[clamped];
+\t\t\t\t\t}
+\t\t\t\t} else {
+\t\t\t\t\tregmap_update_bits(gpu_dvfs_ctx.dvfs_index_cfg.regmap_ptr,
+\t\t\t\t\t\t\t   gpu_dvfs_ctx.dvfs_index_cfg.args[0],
+\t\t\t\t\t\t\t   gpu_dvfs_ctx.dvfs_index_cfg.args[1],
+\t\t\t\t\t\t\t   target->dvfs_index);
+\t\t\t\t}
+\t\t\t}
+\t\t\tgpu_dvfs_ctx.cur_index = clamped;
+\t\t\tgpu_dvfs_ctx.freq_cur = target;
+\t\t\tgpu_dvfs_ctx.cur_voltage = target->volt;
+\t\t}
+\t\tup(gpu_dvfs_ctx.sem);
+\t}
+\treturn 0;
+}
+
+static int gpu_oc_max_khz_param_set(const char *val, const struct kernel_param *kp)
+{
+\tunsigned int v = 0;
+\tint ret = kstrtouint(val, 0, &v);
+
+\tif (ret)
+\t\treturn ret;
+\treturn mali_set_gpu_oc_max_khz((u32)v);
+}
+
+static const struct kernel_param_ops gpu_oc_max_khz_param_ops = {
+\t.set = gpu_oc_max_khz_param_set,
+\t.get = param_get_uint,
+};
+module_param_cb(gpu_oc_max_khz, &gpu_oc_max_khz_param_ops, &gpu_oc_max_khz, 0644);
+module_param(gpu_oc_fallback, uint, 0444);
+
+#ifdef CONFIG_PULSECORE
+static int mali_pc_gpu_oc_set(u32 khz, void *data)
+{
+\treturn mali_set_gpu_oc_max_khz(khz);
+}
+
+static u32 mali_pc_gpu_oc_get(void *data)
+{
+\treturn READ_ONCE(gpu_oc_max_khz);
+}
+
+static int mali_pc_gpu_oc_fb(void *data)
+{
+\treturn READ_ONCE(gpu_oc_fallback) ? 1 : 0;
+}
+#endif""",
     ),
     (
         "mali_freq_init Gear 3 850 mV cap",
@@ -2442,7 +3572,7 @@ static int mali_park_and_set_gpll(u32 target_khz, int *park_slot_out)
 \tgpu_dvfs_ctx.freq_default = &gpu_dvfs_ctx.freq_list[i];""",
     ),
     (
-        "mali_clock_on OC slot map + GPLL sync",
+        "mali_clock_on OC slot map + GPLL sync + effective cap clamp",
         """\t//update freq cfg
 \tregmap_update_bits(gpu_dvfs_ctx.freq_upd_cfg.regmap_ptr, gpu_dvfs_ctx.freq_upd_cfg.args[0], gpu_dvfs_ctx.freq_upd_cfg.args[1], 1);
 
@@ -2477,8 +3607,16 @@ static int mali_park_and_set_gpll(u32 target_khz, int *park_slot_out)
 \t//update freq cfg
 \tregmap_update_bits(gpu_dvfs_ctx.freq_upd_cfg.regmap_ptr, gpu_dvfs_ctx.freq_upd_cfg.args[0], gpu_dvfs_ctx.freq_upd_cfg.args[1], 1);
 
-\t/* X6525_TIER2_GPU_OC: refresh actual GPLL HW rate and sync glitch-free before restoring cur_index */
+\t/* X6525_TIER2_GPU_OC: clamp cur_index + refresh GPLL HW rate glitch-free before restore */
 \tif (gpu_oc_enabled && gpu_dvfs_ctx.gpu_clk_num > 4) {
+\t\tint clamped = mali_clamp_opp_index(gpu_dvfs_ctx.cur_index,
+\t\t\t\t\t\t   mali_get_effective_max_khz());
+
+\t\tif (clamped != gpu_dvfs_ctx.cur_index) {
+\t\t\tgpu_dvfs_ctx.cur_index = clamped;
+\t\t\tgpu_dvfs_ctx.freq_cur = &gpu_dvfs_ctx.freq_list[clamped];
+\t\t\tgpu_dvfs_ctx.cur_voltage = gpu_dvfs_ctx.freq_cur->volt;
+\t\t}
 \t\tmali_sync_gpll_rate_khz();
 \t\tif (gpu_dvfs_ctx.freq_cur &&
 \t\t    gpu_dvfs_ctx.freq_cur->clk_src == gpu_dvfs_ctx.gpu_clk_src[4] &&
@@ -2501,7 +3639,38 @@ static int mali_park_and_set_gpll(u32 target_khz, int *park_slot_out)
 \tregmap_update_bits(gpu_dvfs_ctx.dvfs_index_cfg.regmap_ptr, gpu_dvfs_ctx.dvfs_index_cfg.args[0], gpu_dvfs_ctx.dvfs_index_cfg.args[1], gpu_dvfs_ctx.freq_list[gpu_dvfs_ctx.cur_index].dvfs_index);""",
     ),
     (
-        "kbase_platform_set_freq_volt glitch-free GPLL switch",
+        "mali_platform_init/term PulseCore GPU OC callback",
+        """\t//clock on
+\tmali_clock_on();
+
+\treturn 0;
+}
+
+static void mali_platform_term(struct kbase_device *kbdev)
+{
+\tdown(gpu_dvfs_ctx.sem);""",
+        """\t//clock on
+\tmali_clock_on();
+
+#ifdef CONFIG_PULSECORE
+\tpulsecore_register_gpu_oc_cap_cb(mali_pc_gpu_oc_set,
+\t\t\t\t\t mali_pc_gpu_oc_get,
+\t\t\t\t\t mali_pc_gpu_oc_fb,
+\t\t\t\t\t kbdev);
+#endif
+
+\treturn 0;
+}
+
+static void mali_platform_term(struct kbase_device *kbdev)
+{
+#ifdef CONFIG_PULSECORE
+\tpulsecore_unregister_gpu_oc_cap_cb(kbdev);
+#endif
+\tdown(gpu_dvfs_ctx.sem);""",
+    ),
+    (
+        "kbase_platform_set_freq_volt cap clamp + glitch-free GPLL switch",
         """\tif (0 <= index)
 \t{
 \t\tdown(gpu_dvfs_ctx.sem);
@@ -2521,10 +3690,13 @@ static int mali_park_and_set_gpll(u32 target_khz, int *park_slot_out)
 \treturn 0;""",
         """\tif (0 <= index)
 \t{
-\t\tstruct gpu_freq_info *target = &gpu_dvfs_ctx.freq_list[index];
+\t\tstruct gpu_freq_info *target;
 \t\tint ret = 0;
 
 \t\tdown(gpu_dvfs_ctx.sem);
+\t\tif (gpu_oc_enabled)
+\t\t\tindex = mali_clamp_opp_index(index, mali_get_effective_max_khz());
+\t\ttarget = &gpu_dvfs_ctx.freq_list[index];
 
 \t\t//set frequency
 \t\tif (gpu_dvfs_ctx.gpu_power_on && gpu_dvfs_ctx.gpu_clock_on)
@@ -2580,7 +3752,7 @@ for label, old, new in hunks:
     s = s.replace(old, new, 1)
 
 open(p, "w").write(s)
-print(f"[OK] Applied {marker} (900 MHz @ 850 mV Gear 3 + glitch-free GPLL) to {p}")
+print(f"[OK] Applied {marker} v2 (900 MHz @ 850 mV Gear 3 + cap/thermal/3-strike fallback + PulseCore CB) to {p}")
 PYEOF
 fi
 if make "${MAKE_FLAGS[@]}" -j"$JOBS" \
@@ -2972,7 +4144,7 @@ assert not os.path.exists(f"{all_dir}/wcn_bsp.ko"), "Duplicate wcn_bsp.ko still 
 # 4. Verify critical boot modules are in vendor_boot and vendor_dlkm parity modules exist
 for req in ("sprd-pmic-spi.ko", "sc2730-regulator.ko", "sdhci-sprd.ko", "ufs_sprd.ko", "aw32257_charger.ko", "sc76930_charger.ko", "bq2560x-charger.ko", "eta6937-charger.ko", "sc27xx_fast_charger.ko", "sysdump.ko", "sprd_usbpinmux.ko", "extcon-usb-gpio.ko", "sprd_power_manager.ko", "sprd-drm.ko", "unisoc_mm_reclaim.ko", "musb_sprd.ko", "omnivision_tcm-modules.ko", "novatek_nt36528_spi_ts.ko", "focaltech_touch-modules.ko", "chipone_icnl9916.ko"):
     assert req in vb_set, f"CRITICAL: {req} missing from vendor_boot!"
-for req in ("goodix_fp.ko", "mali_kbase.ko", "vpu.ko", "sprd_camera.ko", "flash_ic_ocp81375.ko", "flash_ic_aw36515.ko", "snd-soc-sipa.ko", "snd-soc-sprd-card.ko", "snd-soc-sprd-vbc-v4.ko", "snd-soc-sprd-codec-sc2730.ko", "nfc_i2c.ko", "chipone_fp.ko"):
+for req in ("goodix_fp.ko", "silead_fp.ko", "mali_kbase.ko", "vpu.ko", "sprd_camera.ko", "flash_ic_ocp81375.ko", "flash_ic_aw36515.ko", "snd-soc-sipa.ko", "snd-soc-sprd-card.ko", "snd-soc-sprd-vbc-v4.ko", "snd-soc-sprd-codec-sc2730.ko", "nfc_i2c.ko", "chipone_fp.ko"):
     assert req in vd_set, f"CRITICAL: {req} missing from vendor_dlkm!"
 hdst_ko = open(f"{vd_dir}/snd-soc-sprd-codec-sc2730.ko", "rb").read()
 assert b"no mdet -> 3pole fallback" in hdst_ko, \

@@ -195,7 +195,7 @@ jobs:
         if: ${{ success() && inputs.dtbo_only != true }}
         uses: actions/upload-artifact@v4
         with:
-          name: Helix-Tweaked-UMS9230-5.15-AK3-${{ github.run_number }}
+          name: Helix-Tweaked-UMS9230-5.15-v2.0-rc1-AK3-${{ github.run_number }}
           path: dist/anykernel3/
           retention-days: 14
 
