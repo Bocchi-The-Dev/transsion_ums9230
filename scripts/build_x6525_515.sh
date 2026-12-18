@@ -2351,7 +2351,8 @@ static int mali_park_and_set_gpll(u32 target_khz, int *park_slot_out)
 \tu32 park_idx = gpu_dvfs_ctx.freq_list[park_slot].dvfs_index;
 \tu32 park_map = 0, map4 = 0, cgm_dbg = 0, st_dbg = 0;
 \tu32 park_sel = 0, gpll_sel = 0, cur_sel = 0;
-\tbool have_park_sel = false, have_gpll_sel = false, parked = false;
+\tbool have_park_sel = false, have_gpll_sel = false;
+\tbool have_cur_sel = false, last_busy = false, parked = false;
 \tint tries, ret;
 
 \tif (park_slot_out)
@@ -2379,26 +2380,32 @@ static int mali_park_and_set_gpll(u32 target_khz, int *park_slot_out)
 \tfor (tries = 0; tries < 50; tries++) {
 \t\tbool busy = false;
 
+\t\thave_cur_sel = false;
 \t\tudelay(10);
 \t\tif (!regmap_read(gpu_dvfs_ctx.gpu_dvfs_apb_base_ptr,
 \t\t\t\t REG_GPU_DVFS_APB_RF_GPU_DVFS_STATE_DBG,
 \t\t\t\t &st_dbg))
 \t\t\tbusy = !!(st_dbg & MASK_GPU_DVFS_APB_RF_GPU_TOP_DVFS_BUSY);
+\t\tlast_busy = busy;
 \t\tif (!regmap_read(gpu_dvfs_ctx.gpu_dvfs_apb_base_ptr,
 \t\t\t\t REG_GPU_DVFS_APB_RF_GPU_DVFS_CGM_CFG_DBG,
-\t\t\t\t &cgm_dbg))
+\t\t\t\t &cgm_dbg)) {
 \t\t\tcur_sel = (cgm_dbg & MASK_GPU_DVFS_APB_RF_CGM_GPU_CORE_SEL_DVFS) >> 12;
+\t\t\thave_cur_sel = true;
+\t\t}
 
-\t\tif (!busy && ((have_park_sel && cur_sel == park_sel) ||
-\t\t\t      (!have_park_sel && have_gpll_sel && cur_sel != gpll_sel))) {
+\t\tif (!busy && have_cur_sel &&
+\t\t    ((have_park_sel && cur_sel == park_sel) ||
+\t\t     (!have_park_sel && have_gpll_sel && cur_sel != gpll_sel))) {
 \t\t\tparked = true;
 \t\t\tbreak;
 \t\t}
 \t}
 
-\tif (!parked && have_gpll_sel && cur_sel == gpll_sel) {
-\t\tpr_err("mali: hw dvfs still on gpll (sel=%u, st=0x%x) after 500us, aborting gpll retune\\n",
-\t\t       cur_sel, st_dbg);
+\tif (!parked && (last_busy || !have_cur_sel ||
+\t\t\t(have_gpll_sel && cur_sel == gpll_sel))) {
+\t\tpr_err("mali: hw dvfs park timed out (sel=%u have_sel=%d busy=%d st=0x%x) after 500us, aborting gpll retune\\n",
+\t\t       cur_sel, have_cur_sel ? 1 : 0, last_busy ? 1 : 0, st_dbg);
 \t\treturn -ETIMEDOUT;
 \t}
 
@@ -2480,7 +2487,7 @@ static int mali_park_and_set_gpll(u32 target_khz, int *park_slot_out)
 
 \t\t\tgpll_ret = mali_park_and_set_gpll((u32)gpu_dvfs_ctx.freq_cur->freq, &park_slot);
 \t\t\tif (gpll_ret) {
-\t\t\t\tpr_err("mali: gpll clk_set_rate(%d kHz) failed: %d, staying at %d kHz\\n",
+\t\t\t\tpr_err("mali: gpll retune(%d kHz) failed: %d, falling back to %d kHz\\n",
 \t\t\t\t       gpu_dvfs_ctx.freq_cur->freq, gpll_ret,
 \t\t\t\t       gpu_dvfs_ctx.freq_list[park_slot].freq);
 \t\t\t\tgpu_dvfs_ctx.cur_index = park_slot;
@@ -2529,8 +2536,19 @@ static int mali_park_and_set_gpll(u32 target_khz, int *park_slot_out)
 \t\t\t\tint park_slot = 0;
 
 \t\t\t\tret = mali_park_and_set_gpll((u32)target->freq, &park_slot);
-\t\t\t\tif (ret) {
-\t\t\t\t\tpr_err("mali: gpll clk_set_rate(%d kHz) failed: %d, staying at %d kHz\\n",
+\t\t\t\tif (ret == -ETIMEDOUT) {
+\t\t\t\t\tif (gpu_dvfs_ctx.freq_cur)
+\t\t\t\t\t\tregmap_update_bits(gpu_dvfs_ctx.dvfs_index_cfg.regmap_ptr,
+\t\t\t\t\t\t\t\t   gpu_dvfs_ctx.dvfs_index_cfg.args[0],
+\t\t\t\t\t\t\t\t   gpu_dvfs_ctx.dvfs_index_cfg.args[1],
+\t\t\t\t\t\t\t\t   gpu_dvfs_ctx.freq_cur->dvfs_index);
+\t\t\t\t\tpr_err("mali: gpll retune(%d kHz) timed out (%d), keeping %d kHz\\n",
+\t\t\t\t\t       target->freq, ret,
+\t\t\t\t\t       gpu_dvfs_ctx.freq_cur ? gpu_dvfs_ctx.freq_cur->freq : 0);
+\t\t\t\t\tup(gpu_dvfs_ctx.sem);
+\t\t\t\t\treturn ret;
+\t\t\t\t} else if (ret) {
+\t\t\t\t\tpr_err("mali: gpll retune(%d kHz) failed: %d, staying at %d kHz\\n",
 \t\t\t\t\t       target->freq, ret,
 \t\t\t\t\t       gpu_dvfs_ctx.freq_list[park_slot].freq);
 \t\t\t\t\tgpu_dvfs_ctx.cur_index = park_slot;
