@@ -199,6 +199,13 @@ int cts_plat_spi_write(struct cts_platform_data *pdata, u8 dev_addr,
         return -EIO;
     }
 
+    if (!pdata->spi_tx_buf || !pdata->spi_rx_buf) {
+        cts_err("SPI DMA buffers not allocated");
+        return -ENOMEM;
+    }
+
+    mutex_lock(&pdata->spi_lock);
+
     if (pdata->cts_dev->rtdata.program_mode) {
 #ifdef CONFIG_CTS_ICTYPE_ICNL9922C
         data_len = len - 3;
@@ -219,8 +226,10 @@ int cts_plat_spi_write(struct cts_platform_data *pdata, u8 dev_addr,
                 cts_err("SPI write failed %d", ret);
                 if (delay)
                     mdelay(delay);
-            } else
-                return 0;
+            } else {
+                ret = 0;
+                goto out_unlock;
+            }
         } while (++retries < retry);
 #else
         pdata->spi_tx_buf[0] = dev_addr;
@@ -232,11 +241,18 @@ int cts_plat_spi_write(struct cts_platform_data *pdata, u8 dev_addr,
                 cts_err("SPI write failed %d", ret);
                 if (delay)
                     mdelay(delay);
-            } else
-                return 0;
+            } else {
+                ret = 0;
+                goto out_unlock;
+            }
         } while (++retries < retry);
 #endif
     } else {
+        if (len < 2) {
+            cts_err("write too short data:wlen=%zu", len);
+            ret = -EINVAL;
+            goto out_unlock;
+        }
         data_len = len - 2;
         pdata->spi_tx_buf[0] = dev_addr;
         pdata->spi_tx_buf[1] = *((u8 *) src + 1);
@@ -250,15 +266,23 @@ int cts_plat_spi_write(struct cts_platform_data *pdata, u8 dev_addr,
         do {
             ret = cts_spi_send_recv(pdata, len + 7, pdata->spi_tx_buf,
                     pdata->spi_rx_buf);
-            udelay(10 * data_len);
+            if (data_len > 10)
+                usleep_range(10 * data_len, 10 * data_len + 100);
+            else if (data_len > 0)
+                udelay(10 * data_len);
             if (ret) {
                 cts_err("SPI write failed %d", ret);
                 if (delay)
                     mdelay(delay);
-            } else
-                return 0;
+            } else {
+                ret = 0;
+                goto out_unlock;
+            }
         } while (++retries < retry);
     }
+
+out_unlock:
+    mutex_unlock(&pdata->spi_lock);
     return ret;
 }
 
@@ -274,6 +298,13 @@ int cts_plat_spi_read(struct cts_platform_data *pdata, u8 dev_addr,
         cts_err("write/read too much data:wlen=%zd, rlen=%zd", wlen, rlen);
         return -EIO;
     }
+
+    if (!pdata->spi_tx_buf || !pdata->spi_rx_buf) {
+        cts_err("SPI DMA buffers not allocated");
+        return -ENOMEM;
+    }
+
+    mutex_lock(&pdata->spi_lock);
 
     if (pdata->cts_dev->rtdata.program_mode) {
 #ifdef CONFIG_CTS_ICTYPE_ICNL9922C
@@ -301,7 +332,8 @@ int cts_plat_spi_read(struct cts_platform_data *pdata, u8 dev_addr,
                     crc16_recv, ~crc16_calc);
                 continue;
             }
-            return 0;
+            ret = 0;
+            goto out_unlock;
         } while (++retries < retry);
 #else
         pdata->spi_tx_buf[0] = dev_addr | 0x01;
@@ -316,7 +348,8 @@ int cts_plat_spi_read(struct cts_platform_data *pdata, u8 dev_addr,
                 continue;
             }
             memcpy(rbuf, pdata->spi_rx_buf + 5, rlen);
-            return 0;
+            ret = 0;
+            goto out_unlock;
         } while (++retries < retry);
 #endif
     } else {
@@ -356,13 +389,17 @@ int cts_plat_spi_read(struct cts_platform_data *pdata, u8 dev_addr,
                         crc16_recv, crc16_calc);
                 continue;
             }
-            return 0;
+            ret = 0;
+            goto out_unlock;
         } while (++retries < retry);
     }
     if (retries >= retry)
         cts_err("SPI read too much retry");
 
-    return -EIO;
+    ret = -EIO;
+out_unlock:
+    mutex_unlock(&pdata->spi_lock);
+    return ret;
 }
 
 int cts_plat_spi_read_delay_idle(struct cts_platform_data *pdata, u8 dev_addr,
@@ -377,6 +414,13 @@ int cts_plat_spi_read_delay_idle(struct cts_platform_data *pdata, u8 dev_addr,
         cts_err("write/read too much data:wlen=%zu, rlen=%zu", wlen, rlen);
         return -E2BIG;
     }
+
+    if (!pdata->spi_tx_buf || !pdata->spi_rx_buf) {
+        cts_err("SPI DMA buffers not allocated");
+        return -ENOMEM;
+    }
+
+    mutex_lock(&pdata->spi_lock);
 
     if (pdata->cts_dev->rtdata.program_mode) {
 #ifdef CONFIG_CTS_ICTYPE_ICNL9922C
@@ -401,7 +445,8 @@ int cts_plat_spi_read_delay_idle(struct cts_platform_data *pdata, u8 dev_addr,
                     get_unaligned_le16(&pdata->spi_rx_buf[wlen + rlen + 10]), crc);
                 continue;
             }
-            return 0;
+            ret = 0;
+            goto out_unlock;
         } while (++retries < retry);
 #else
         pdata->spi_tx_buf[0] = dev_addr | 0x01;
@@ -416,7 +461,8 @@ int cts_plat_spi_read_delay_idle(struct cts_platform_data *pdata, u8 dev_addr,
                 continue;
             }
             memcpy(rbuf, pdata->spi_rx_buf + 5, rlen);
-            return 0;
+            ret = 0;
+            goto out_unlock;
         } while (++retries < retry);
 #endif
     } else {
@@ -451,13 +497,17 @@ int cts_plat_spi_read_delay_idle(struct cts_platform_data *pdata, u8 dev_addr,
             crc = (u16) cts_crc32(pdata->spi_rx_buf, rlen);
             if (get_unaligned_le16(&pdata->spi_rx_buf[rlen]) != crc)
                 continue;
-            return 0;
+            ret = 0;
+            goto out_unlock;
         } while (++retries < retry);
     }
     if (retries >= retry)
         cts_err("cts_plat_spi_read error");
 
-    return -EIO;
+    ret = -EIO;
+out_unlock:
+    mutex_unlock(&pdata->spi_lock);
+    return ret;
 }
 
 int cts_plat_is_normal_mode(struct cts_platform_data *pdata)
@@ -697,10 +747,39 @@ int cts_init_platform_data(struct cts_platform_data *pdata,
     mutex_init(&pdata->dev_lock);
     spin_lock_init(&pdata->irq_lock);
 
+#ifndef CONFIG_CTS_I2C_HOST
+    mutex_init(&pdata->spi_lock);
+
+    pdata->spi_cache_buf = kmalloc(ALIGN(CFG_CTS_MAX_SPI_XFER_SIZE + 16, 64),
+            GFP_KERNEL | GFP_DMA);
+    if (!pdata->spi_cache_buf) {
+        cts_err("Failed to allocate spi_cache_buf");
+        return -ENOMEM;
+    }
+    pdata->spi_rx_buf = kmalloc(ALIGN(CFG_CTS_MAX_SPI_XFER_SIZE + 16, 64),
+            GFP_KERNEL | GFP_DMA);
+    if (!pdata->spi_rx_buf) {
+        cts_err("Failed to allocate spi_rx_buf");
+        ret = -ENOMEM;
+        goto err_free_spi_cache_buf;
+    }
+    pdata->spi_tx_buf = kmalloc(ALIGN(CFG_CTS_MAX_SPI_XFER_SIZE + 16, 64),
+            GFP_KERNEL | GFP_DMA);
+    if (!pdata->spi_tx_buf) {
+        cts_err("Failed to allocate spi_tx_buf");
+        ret = -ENOMEM;
+        goto err_free_spi_rx_buf;
+    }
+    memset(pdata->spi_cache_buf, 0, ALIGN(CFG_CTS_MAX_SPI_XFER_SIZE + 16, 64));
+    memset(pdata->spi_rx_buf, 0, ALIGN(CFG_CTS_MAX_SPI_XFER_SIZE + 16, 64));
+    memset(pdata->spi_tx_buf, 0, ALIGN(CFG_CTS_MAX_SPI_XFER_SIZE + 16, 64));
+#endif
+
     input_dev = input_allocate_device();
     if (input_dev == NULL) {
         cts_err("Failed to allocate input device.");
-        return -ENOMEM;
+        ret = -ENOMEM;
+        goto err_free_spi_tx_buf;
     }
 
     /** - Init input device */
@@ -742,7 +821,8 @@ int cts_init_platform_data(struct cts_platform_data *pdata,
     ret = input_register_device(input_dev);
     if (ret) {
         cts_err("Failed to register input device");
-        return ret;
+        input_free_device(input_dev);
+        goto err_free_spi_tx_buf;
     }
 
     pdata->ts_input_dev = input_dev;
@@ -779,12 +859,36 @@ int cts_init_platform_data(struct cts_platform_data *pdata,
     cts_plat_spi_setup(pdata);
 #endif
     return 0;
+
+err_free_spi_tx_buf:
+#ifndef CONFIG_CTS_I2C_HOST
+    kfree(pdata->spi_tx_buf);
+    pdata->spi_tx_buf = NULL;
+err_free_spi_rx_buf:
+    kfree(pdata->spi_rx_buf);
+    pdata->spi_rx_buf = NULL;
+err_free_spi_cache_buf:
+    kfree(pdata->spi_cache_buf);
+    pdata->spi_cache_buf = NULL;
+#endif
+    return ret;
 }
 
 int cts_deinit_platform_data(struct cts_platform_data *pdata)
 {
     cts_info("De-Init platform_data");
-    input_unregister_device(pdata->ts_input_dev);
+    if (pdata->ts_input_dev) {
+        input_unregister_device(pdata->ts_input_dev);
+        pdata->ts_input_dev = NULL;
+    }
+#ifndef CONFIG_CTS_I2C_HOST
+    kfree(pdata->spi_tx_buf);
+    pdata->spi_tx_buf = NULL;
+    kfree(pdata->spi_rx_buf);
+    pdata->spi_rx_buf = NULL;
+    kfree(pdata->spi_cache_buf);
+    pdata->spi_cache_buf = NULL;
+#endif
     return 0;
 }
 

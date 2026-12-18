@@ -16,8 +16,7 @@
 #include <linux/pulsecore.h>
 #endif
 
-static void cts_resume_work_func(struct work_struct *work);
-static void cts_suspend_work_func(struct work_struct *work);
+static void cts_pm_work_func(struct work_struct *work);
 bool cts_show_debug_log;
 
 /* FreeYond M5A ICNL9916 panel whitelist */
@@ -153,27 +152,39 @@ int cts_resume(struct chipone_ts_data *cts_data)
 	return 0;
 }
 
-static void cts_resume_work_func(struct work_struct *work)
+static void cts_queue_pm_work(struct chipone_ts_data *cts_data, bool screen_on)
 {
-	struct chipone_ts_data *cts_data =
-		container_of(work, struct chipone_ts_data, ts_resume_work);
-	cts_info("%s", __func__);
-	if (!cts_data->cts_dev.rtdata.suspended &&
-	    cts_is_device_enabled(&cts_data->cts_dev))
+	if (!cts_data || !cts_data->pm_workqueue)
 		return;
-	/* Wait for ICNL9916 TDDI flash MCU boot after panel power-on reset */
-	msleep(50);
-	cts_resume(cts_data);
+
+	atomic_set(&cts_data->target_screen_on, screen_on ? 1 : 0);
+	queue_work(cts_data->pm_workqueue, &cts_data->ts_pm_work);
 }
 
-static void cts_suspend_work_func(struct work_struct *work)
+static void cts_pm_work_func(struct work_struct *work)
 {
 	struct chipone_ts_data *cts_data =
-		container_of(work, struct chipone_ts_data, ts_suspend_work);
-	cts_info("%s", __func__);
-	if (cts_data->cts_dev.rtdata.suspended)
-		return;
-	cts_suspend(cts_data);
+		container_of(work, struct chipone_ts_data, ts_pm_work);
+	bool want_on = !!atomic_read(&cts_data->target_screen_on);
+
+	cts_info("%s: target_screen_on=%d suspended=%d enabled=%d",
+		 __func__, want_on, cts_data->cts_dev.rtdata.suspended,
+		 cts_is_device_enabled(&cts_data->cts_dev));
+
+	if (want_on) {
+		if (!cts_data->cts_dev.rtdata.suspended &&
+		    cts_is_device_enabled(&cts_data->cts_dev))
+			return;
+		/* Wait for ICNL9916 TDDI flash MCU boot after panel power-on reset */
+		msleep(50);
+		if (!atomic_read(&cts_data->target_screen_on))
+			return;
+		cts_resume(cts_data);
+	} else {
+		if (cts_data->cts_dev.rtdata.suspended)
+			return;
+		cts_suspend(cts_data);
+	}
 }
 
 #if !defined(CONFIG_CTS_PM_FB_NOTIFIER) && defined(CONFIG_PULSECORE)
@@ -183,13 +194,10 @@ static int cts_screen_notifier_callback(struct notifier_block *nb,
 	struct chipone_ts_data *cts_data =
 		container_of(nb, struct chipone_ts_data, screen_notifier);
 
-	if (!cts_data || !cts_data->workqueue)
+	if (!cts_data || !cts_data->pm_workqueue)
 		return NOTIFY_DONE;
 
-	if (action)
-		queue_work(cts_data->workqueue, &cts_data->ts_resume_work);
-	else
-		queue_work(cts_data->workqueue, &cts_data->ts_suspend_work);
+	cts_queue_pm_work(cts_data, !!action);
 
 	return NOTIFY_OK;
 }
@@ -210,14 +218,15 @@ static int fb_notifier_callback(struct notifier_block *nb,
 		if (action == FB_EVENT_BLANK) {
 			blank = *(int *)evdata->data;
 			if (blank == FB_BLANK_UNBLANK) {
-				queue_work(cts_data->workqueue,
-					   &cts_data->ts_resume_work);
+				cts_queue_pm_work(cts_data, true);
 				return NOTIFY_OK;
 			}
 		} else if (action == FB_EARLY_EVENT_BLANK) {
 			blank = *(int *)evdata->data;
 			if (blank == FB_BLANK_POWERDOWN) {
-				cts_suspend(cts_data);
+				cts_queue_pm_work(cts_data, false);
+				if (cts_data->pm_workqueue)
+					flush_workqueue(cts_data->pm_workqueue);
 				return NOTIFY_OK;
 			}
 		}
@@ -313,13 +322,23 @@ static int cts_driver_probe(struct spi_device *client)
 		ret = -ENOMEM;
 		goto err_deinit_platform_data;
 	}
+
+	cts_data->pm_workqueue = alloc_ordered_workqueue("cts_pm_wq", 0);
+	if (cts_data->pm_workqueue == NULL) {
+		cts_err("Create pm workqueue failed");
+		ret = -ENOMEM;
+		goto err_destroy_workqueue;
+	}
+	atomic_set(&cts_data->target_screen_on, 1);
+	INIT_WORK(&cts_data->ts_pm_work, cts_pm_work_func);
+
 #ifdef CONFIG_CTS_ESD_PROTECTION
 	cts_data->esd_workqueue =
 		create_singlethread_workqueue(CFG_CTS_DEVICE_NAME "-esd_workqueue");
 	if (cts_data->esd_workqueue == NULL) {
 		cts_err("Create esd workqueue failed");
 		ret = -ENOMEM;
-		goto err_destroy_workqueue;
+		goto err_destroy_pm_workqueue;
 	}
 #endif
 
@@ -350,6 +369,10 @@ static int cts_driver_probe(struct spi_device *client)
 		cts_err("Probe device failed %d", ret);
 		goto err_free_resource;
 	}
+
+	cts_data->cts_dev.rtdata.pm_suspend = false;
+	init_completion(&cts_data->cts_dev.rtdata.pm_completion);
+	complete_all(&cts_data->cts_dev.rtdata.pm_completion);
 
 	ret = cts_plat_init_touch_device(cts_data->pdata);
 	if (ret < 0) {
@@ -415,15 +438,9 @@ static int cts_driver_probe(struct spi_device *client)
 		goto err_free_irq;
 	}
 
-	cts_data->cts_dev.rtdata.pm_suspend = false;
-	init_completion(&cts_data->cts_dev.rtdata.pm_completion);
-
 #ifdef CFG_CTS_HEARTBEAT_MECHANISM
 	INIT_DELAYED_WORK(&cts_data->heart_work, cts_heartbeat_mechanism_work);
 #endif
-
-	INIT_WORK(&cts_data->ts_resume_work, cts_resume_work_func);
-	INIT_WORK(&cts_data->ts_suspend_work, cts_suspend_work_func);
 
 #if !defined(CONFIG_CTS_PM_FB_NOTIFIER) && defined(CONFIG_PULSECORE)
 	cts_data->screen_notifier.notifier_call = cts_screen_notifier_callback;
@@ -492,8 +509,10 @@ err_destroy_esd_workqueue:
 
 #ifdef CONFIG_CTS_ESD_PROTECTION
 	destroy_workqueue(cts_data->esd_workqueue);
-err_destroy_workqueue:
+err_destroy_pm_workqueue:
 #endif
+	destroy_workqueue(cts_data->pm_workqueue);
+err_destroy_workqueue:
 	destroy_workqueue(cts_data->workqueue);
 err_deinit_platform_data:
 	cts_deinit_platform_data(cts_data->pdata);
@@ -530,9 +549,13 @@ static int cts_driver_remove(struct spi_device *client)
 			cts_data->screen_notifier_registered = false;
 		}
 #endif
+#ifdef CONFIG_CTS_PM_FB_NOTIFIER
+		cts_deinit_pm_fb_notifier(cts_data);
+#endif
+		cts_data->cts_dev.rtdata.pm_suspend = false;
+		complete_all(&cts_data->cts_dev.rtdata.pm_completion);
 		cancel_delayed_work_sync(&cts_data->fw_upgrade_work);
-		cancel_work_sync(&cts_data->ts_suspend_work);
-		cancel_work_sync(&cts_data->ts_resume_work);
+		cancel_work_sync(&cts_data->ts_pm_work);
 
 		ret = cts_stop_device(&cts_data->cts_dev);
 		if (ret)
@@ -547,10 +570,6 @@ static int cts_driver_remove(struct spi_device *client)
 #endif
 
 		cts_plat_free_irq(cts_data->pdata);
-
-#ifdef CONFIG_CTS_PM_FB_NOTIFIER
-		cts_deinit_pm_fb_notifier(cts_data);
-#endif
 
 		cts_tool_deinit(cts_data);
 		cts_sysfs_remove_device(&client->dev);
@@ -575,6 +594,11 @@ static int cts_driver_remove(struct spi_device *client)
 		if (cts_data->esd_workqueue)
 			destroy_workqueue(cts_data->esd_workqueue);
 #endif
+
+		if (cts_data->pm_workqueue) {
+			destroy_workqueue(cts_data->pm_workqueue);
+			cts_data->pm_workqueue = NULL;
+		}
 
 		if (cts_data->workqueue)
 			destroy_workqueue(cts_data->workqueue);
@@ -789,12 +813,14 @@ static int cts_pm_suspend(struct device *dev)
 
 	cts_dev = &cts_data->cts_dev;
 	cts_info("system enters into pm_suspend");
-	cts_dev->rtdata.pm_suspend = true;
-	reinit_completion(&cts_dev->rtdata.pm_completion);
 #ifndef CONFIG_CTS_PM_FB_NOTIFIER
 	if (!cts_data->screen_notifier_registered && !cts_dev->rtdata.suspended)
-		cts_suspend(cts_data);
+		cts_queue_pm_work(cts_data, false);
 #endif
+	if (cts_data->pm_workqueue)
+		flush_workqueue(cts_data->pm_workqueue);
+	cts_dev->rtdata.pm_suspend = true;
+	reinit_completion(&cts_dev->rtdata.pm_completion);
 	return 0;
 }
 
@@ -809,10 +835,10 @@ static int cts_pm_resume(struct device *dev)
 	cts_dev = &cts_data->cts_dev;
 	cts_info("system resume from pm_suspend");
 	cts_dev->rtdata.pm_suspend = false;
-	complete(&cts_dev->rtdata.pm_completion);
+	complete_all(&cts_dev->rtdata.pm_completion);
 #ifndef CONFIG_CTS_PM_FB_NOTIFIER
 	if (!cts_data->screen_notifier_registered && cts_dev->rtdata.suspended)
-		queue_work(cts_data->workqueue, &cts_data->ts_resume_work);
+		cts_queue_pm_work(cts_data, true);
 #endif
 	return 0;
 }

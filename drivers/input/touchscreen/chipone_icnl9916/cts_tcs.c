@@ -472,17 +472,23 @@ static int cts_tcs_spi_read(const struct cts_device *cts_dev,
     int txlen;
     int ret;
 
+    if (!cts_dev->pdata->spi_tx_buf || !cts_dev->pdata->spi_rx_buf) {
+        cts_err("SPI DMA buffers not allocated");
+        return -ENOMEM;
+    }
+
+    mutex_lock(&cts_dev->pdata->spi_lock);
+
     txlen = cts_tcs_spi_read_pack(cts_dev->pdata->spi_tx_buf, TcsCmdValue + cmdIdx,
         rdatalen);
     //dump_spi(">> ", cts_dev->pdata->spi_tx_buf, txlen);
     ret = cts_tcs_spi_xtrans(cts_dev, cts_dev->pdata->spi_tx_buf, txlen,
             cts_dev->pdata->spi_rx_buf, rdatalen + sizeof(tcs_rx_tail));
     //dump_spi("<< ", cts_dev->pdata->spi_rx_buf, rdatalen + sizeof(tcs_rx_tail));
-    if (ret) {
-        return ret;
-    }
+    if (ret == 0)
+        memcpy(rdata, cts_dev->pdata->spi_rx_buf, rdatalen);
 
-    memcpy(rdata, cts_dev->pdata->spi_rx_buf, rdatalen);
+    mutex_unlock(&cts_dev->pdata->spi_lock);
 
     return ret;
 }
@@ -493,17 +499,23 @@ static int cts_tcs_spi_read_1_cs(const struct cts_device *cts_dev,
     int txlen;
     int ret;
 
+    if (!cts_dev->pdata->spi_tx_buf || !cts_dev->pdata->spi_rx_buf) {
+        cts_err("SPI DMA buffers not allocated");
+        return -ENOMEM;
+    }
+
+    mutex_lock(&cts_dev->pdata->spi_lock);
+
     txlen = cts_tcs_spi_read_pack(cts_dev->pdata->spi_tx_buf, TcsCmdValue + cmdIdx,
         rdatalen);
     // dump_spi(">> ", cts_dev->pdata->spi_tx_buf, txlen);
     ret = cts_tcs_spi_xtrans_1_cs(cts_dev, cts_dev->pdata->spi_tx_buf, txlen,
             cts_dev->pdata->spi_rx_buf, rdatalen);
     // dump_spi("<< ", cts_dev->pdata->spi_rx_buf, rdatalen + sizeof(tcs_rx_tail));
-    if (ret) {
-        return ret;
-    }
+    if (ret == 0)
+        memcpy(rdata, cts_dev->pdata->spi_rx_buf, rdatalen);
 
-    memcpy(rdata, cts_dev->pdata->spi_rx_buf, rdatalen);
+    mutex_unlock(&cts_dev->pdata->spi_lock);
 
     return ret;
 }
@@ -514,12 +526,22 @@ static int cts_tcs_spi_write(const struct cts_device *cts_dev,
     int txlen;
     int ret;
 
+    if (!cts_dev->pdata->spi_tx_buf || !cts_dev->pdata->spi_rx_buf) {
+        cts_err("SPI DMA buffers not allocated");
+        return -ENOMEM;
+    }
+
+    mutex_lock(&cts_dev->pdata->spi_lock);
+
     txlen = cts_tcs_spi_write_pack(cts_dev->pdata->spi_tx_buf, TcsCmdValue + cmdIdx,
         wdata, wdatalen);
     //dump_spi(">> ", cts_dev->pdata->spi_tx_buf, txlen);
     ret = cts_tcs_spi_xtrans(cts_dev, cts_dev->pdata->spi_tx_buf, txlen, cts_dev->pdata->spi_rx_buf,
         sizeof(tcs_rx_tail));
     //dump_spi("<< ", cts_dev->pdata->spi_rx_buf, wdatalen + sizeof(tcs_rx_tail));
+
+    mutex_unlock(&cts_dev->pdata->spi_lock);
+
     return ret;
 }
 #endif

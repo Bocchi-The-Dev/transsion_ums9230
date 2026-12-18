@@ -396,9 +396,10 @@ struct chipone_ts_data {
     struct cts_device cts_dev;
     struct cts_platform_data *pdata;
     struct workqueue_struct *workqueue;
+    struct workqueue_struct *pm_workqueue;
     struct delayed_work fw_upgrade_work;
-    struct work_struct ts_resume_work;
-    struct work_struct ts_suspend_work;
+    struct work_struct ts_pm_work;
+    atomic_t target_screen_on;
     struct notifier_block screen_notifier;
     bool screen_notifier_registered;
 #ifdef CONFIG_CTS_CHARGER_DETECT

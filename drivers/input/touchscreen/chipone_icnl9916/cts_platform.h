@@ -20,6 +20,7 @@
 #include <linux/input/mt.h>
 #include <linux/spinlock.h>
 #include <linux/rtmutex.h>
+#include <linux/atomic.h>
 #include <linux/byteorder/generic.h>
 #include <linux/proc_fs.h>
 #include <linux/delay.h>
@@ -142,9 +143,10 @@ struct cts_platform_data {
     u8 i2c_rbuf[ALIGN(CFG_CTS_MAX_I2C_READ_SIZE, 4)];
 #else
     struct spi_device *spi_client;
-    u8 spi_cache_buf[ALIGN(CFG_CTS_MAX_SPI_XFER_SIZE + 10, 4)];
-    u8 spi_rx_buf[ALIGN(CFG_CTS_MAX_SPI_XFER_SIZE + 10, 4)];
-    u8 spi_tx_buf[ALIGN(CFG_CTS_MAX_SPI_XFER_SIZE + 10, 4)];
+    struct mutex spi_lock;
+    u8 *spi_cache_buf;
+    u8 *spi_rx_buf;
+    u8 *spi_tx_buf;
     u32 spi_speed;
 #endif
 };

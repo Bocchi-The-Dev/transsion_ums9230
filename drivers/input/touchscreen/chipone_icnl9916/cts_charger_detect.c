@@ -3,6 +3,7 @@
 #include "cts_config.h"
 #include "cts_platform.h"
 #include "cts_core.h"
+#include "cts_firmware.h"
 #include "cts_sysfs.h"
 
 #ifdef CONFIG_CTS_CHARGER_DETECT
@@ -259,15 +260,16 @@ static int start_charger_detect(struct cts_charger_detect_data *cd_data)
 
 #ifdef CFG_CTS_CHARGER_DETECT_PSY_NOTIFY
     if (cd_data->type == CTS_CHGR_DET_TYPE_PSY_NOTIFY) {
-        int ret = power_supply_reg_notifier(&cd_data->psy_notifier);
+        int ret;
 
+        cd_data->running = true;
+        ret = power_supply_reg_notifier(&cd_data->psy_notifier);
         if (ret) {
+            cd_data->running = false;
             cts_err("Register notifier failed: %d", ret);
             return ret;
         }
         cd_data->notifier_registered = true;
-
-        cd_data->running = true;
 
         return 0;
     }
@@ -275,12 +277,12 @@ static int start_charger_detect(struct cts_charger_detect_data *cd_data)
 
 #ifdef CFG_CTS_CHARGER_DETECT_PSY_POLL
     if (cd_data->type == CTS_CHGR_DET_TYPE_POLL_PSP) {
+        cd_data->running = true;
         if (!queue_delayed_work(cd_data->cts_data->workqueue,
         &cd_data->psp_poll_work,
         msecs_to_jiffies(cd_data->psp_poll_interval))) {
             cts_warn("Queue detect work while already on the queue");
         }
-        cd_data->running = true;
 
         return 0;
     }
@@ -299,13 +301,15 @@ static int stop_charger_detect(struct cts_charger_detect_data *cd_data)
     cts_info("Stop detect type: %d(%s)", cd_data->type,
             charger_detect_type_str(cd_data->type));
 
+    cd_data->running = false;
+
 #ifdef CFG_CTS_CHARGER_DETECT_PSY_NOTIFY
     if (cd_data->type == CTS_CHGR_DET_TYPE_PSY_NOTIFY) {
         if (cd_data->notifier_registered) {
             power_supply_unreg_notifier(&cd_data->psy_notifier);
             cd_data->notifier_registered = false;
         }
-        cd_data->running = false;
+        cancel_work_sync(&cd_data->set_charger_state_work);
 
         return 0;
     }
@@ -315,12 +319,13 @@ static int stop_charger_detect(struct cts_charger_detect_data *cd_data)
     if (cd_data->type == CTS_CHGR_DET_TYPE_POLL_PSP) {
         if (!cancel_delayed_work_sync(&cd_data->psp_poll_work))
             cts_warn("Cancel poll psp work while NOT pending");
-
-        cd_data->running = false;
+        cancel_work_sync(&cd_data->set_charger_state_work);
 
         return 0;
     }
 #endif /* CFG_CTS_CHARGER_DETECT_PSY_POLL */
+
+    cancel_work_sync(&cd_data->set_charger_state_work);
 
     return 0;
 }
@@ -438,6 +443,13 @@ static void set_dev_charger_state_work(struct work_struct *work)
             set_charger_state_work);
 
     cts_lock_device(&cd_data->cts_data->cts_dev);
+    if (!cd_data->running ||
+        cd_data->cts_data->cts_dev.rtdata.suspended ||
+        cts_is_firmware_updating(&cd_data->cts_data->cts_dev) ||
+        cts_is_device_program_mode(&cd_data->cts_data->cts_dev)) {
+        cts_unlock_device(&cd_data->cts_data->cts_dev);
+        return;
+    }
     ret = cts_set_dev_charger_attached(&cd_data->cts_data->cts_dev,
             cd_data->state);
     cts_unlock_device(&cd_data->cts_data->cts_dev);
@@ -470,6 +482,9 @@ static int psy_notify_callback(struct notifier_block *nb,
     }
 
     cd_data = container_of(nb, struct cts_charger_detect_data, psy_notifier);
+
+    if (!cd_data->running || cd_data->cts_data->cts_dev.rtdata.suspended)
+        return NOTIFY_DONE;
 
     psy = (struct power_supply *)data;
     if (strcmp(psy->desc->name, cd_data->psy_name) != 0) {
@@ -509,6 +524,9 @@ static void poll_psp_work(struct work_struct *work)
     cd_data = container_of(to_delayed_work(work),
         struct cts_charger_detect_data, psp_poll_work);
 
+    if (!cd_data->running || cd_data->cts_data->cts_dev.rtdata.suspended)
+        return;
+
     prev_state = cd_data->state;
 
     ret = get_charger_state(cd_data);
@@ -527,10 +545,12 @@ static void poll_psp_work(struct work_struct *work)
         }
     }
 
-    if (!queue_delayed_work(cd_data->cts_data->workqueue,
-        &cd_data->psp_poll_work,
-        msecs_to_jiffies(cd_data->psp_poll_interval))) {
-        cts_warn("Queue detect work while already on the queue");
+    if (cd_data->running && !cd_data->cts_data->cts_dev.rtdata.suspended) {
+        if (!queue_delayed_work(cd_data->cts_data->workqueue,
+            &cd_data->psp_poll_work,
+            msecs_to_jiffies(cd_data->psp_poll_interval))) {
+            cts_warn("Queue detect work while already on the queue");
+        }
     }
 }
 #endif /* CFG_CTS_CHARGER_DETECT_PSY_POLL */

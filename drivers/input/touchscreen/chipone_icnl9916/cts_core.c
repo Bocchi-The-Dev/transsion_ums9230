@@ -1811,9 +1811,11 @@ int cts_irq_handler(struct cts_device *cts_dev)
             }
             if (cts_dev->rtdata.pm_suspend) {
                 /* Waiting for pm resume completed */
-                ret = wait_for_completion_timeout(&cts_dev->rtdata.pm_completion, msecs_to_jiffies(700));
+                ret = wait_for_completion_timeout(&cts_dev->rtdata.pm_completion,
+                        msecs_to_jiffies(2000));
                 if (!ret) {
-                     cts_err("system(spi) can't finished resuming procedure.");
+                    cts_err("system(spi) can't finished resuming procedure.");
+                    return -ETIMEDOUT;
                 }
             }
         }
@@ -2164,7 +2166,15 @@ int cts_enter_program_mode(struct cts_device *cts_dev)
         cts_err("Write i2c deglitch register failed\n");
 #else
     cts_set_program_addr(cts_dev);
-    ret = cts_spi_send_recv(cts_dev->pdata, sizeof(magic_num), (u8 *)magic_num, NULL);
+    if (!cts_dev->pdata->spi_tx_buf) {
+        cts_err("SPI DMA tx buffer not allocated");
+        return -ENOMEM;
+    }
+    mutex_lock(&cts_dev->pdata->spi_lock);
+    memcpy(cts_dev->pdata->spi_tx_buf, magic_num, sizeof(magic_num));
+    ret = cts_spi_send_recv(cts_dev->pdata, sizeof(magic_num),
+            cts_dev->pdata->spi_tx_buf, NULL);
+    mutex_unlock(&cts_dev->pdata->spi_lock);
     if (ret) {
         cts_err("Write magic number to i2c_dev: 0x%02x failed %d",
             CTS_DEV_PROGRAM_MODE_SPIADDR, ret);
@@ -2436,8 +2446,10 @@ int cts_start_device_esdrecover(struct cts_device *cts_dev)
 
 int cts_stop_device_esdrecover(struct cts_device *cts_dev)
 {
+#ifndef CONFIG_GENERIC_HARDIRQS
     struct chipone_ts_data *cts_data =
         container_of(cts_dev, struct chipone_ts_data, cts_dev);
+#endif
     int ret;
 
     cts_info("Stop device...");
@@ -2460,7 +2472,9 @@ int cts_stop_device_esdrecover(struct cts_device *cts_dev)
 
     cts_dev->enabled = false;
 
+#ifndef CONFIG_GENERIC_HARDIRQS
     flush_workqueue(cts_data->workqueue);
+#endif
 
     ret = cts_plat_release_all_touch(cts_dev->pdata);
     if (ret) {
@@ -2748,6 +2762,12 @@ static void cts_esd_protection_work(struct work_struct *work)
     cts_dbg("ESD protection work");
     cts_data = container_of(work, struct chipone_ts_data, esd_work.work);
     cts_lock_device(&cts_data->cts_dev);
+    if (!cts_data->esd_enabled ||
+        cts_data->cts_dev.rtdata.suspended ||
+        cts_is_firmware_updating(&cts_data->cts_dev)) {
+        cts_unlock_device(&cts_data->cts_dev);
+        return;
+    }
 #ifdef CONFIG_CTS_I2C_HOST
     if (!cts_plat_is_i2c_online(cts_data->pdata, CTS_DEV_NORMAL_MODE_I2CADDR))
 #else
@@ -2785,8 +2805,9 @@ static void cts_esd_protection_work(struct work_struct *work)
         cts_start_device_esdrecover(&cts_data->cts_dev);
         cts_data->esd_check_fail_cnt = 0;
     }
-    queue_delayed_work(cts_data->esd_workqueue, &cts_data->esd_work,
-        CFG_CTS_ESD_PROTECTION_CHECK_PERIOD);
+    if (cts_data->esd_enabled && !cts_data->cts_dev.rtdata.suspended)
+        queue_delayed_work(cts_data->esd_workqueue, &cts_data->esd_work,
+            CFG_CTS_ESD_PROTECTION_CHECK_PERIOD);
 
     cts_unlock_device(&cts_data->cts_dev);
 }
@@ -2810,7 +2831,7 @@ void cts_disable_esd_protection(struct chipone_ts_data *cts_data)
         cts_info("ESD protection disable");
 
         cts_data->esd_enabled = false;
-        cancel_delayed_work(&cts_data->esd_work);
+        cancel_delayed_work_sync(&cts_data->esd_work);
         flush_workqueue(cts_data->esd_workqueue);
     }
 }
@@ -2829,9 +2850,9 @@ void cts_deinit_esd_protection(struct chipone_ts_data *cts_data)
 {
     cts_info("De-Init ESD protection");
 
-    if (cts_data->esd_workqueue && cts_data->esd_enabled) {
+    if (cts_data->esd_workqueue) {
         cts_data->esd_enabled = false;
-        cancel_delayed_work(&cts_data->esd_work);
+        cancel_delayed_work_sync(&cts_data->esd_work);
     }
 }
 #endif /* CONFIG_CTS_ESD_PROTECTION */
@@ -3222,6 +3243,11 @@ void cts_firmware_upgrade_work(struct work_struct *work)
     cts_dev = &cts_data->cts_dev;
 
     cts_lock_device(cts_dev);
+    if (cts_dev->rtdata.suspended) {
+        cts_info("Device suspended, skip firmware upgrade work");
+        cts_unlock_device(cts_dev);
+        return;
+    }
     firmware = cts_request_firmware(cts_dev, cts_dev->hwdata->hwid,
             CTS_DEV_FWID_ANY, cts_dev->fwdata.version);
     if (firmware == NULL) {
@@ -3254,7 +3280,7 @@ void cts_firmware_upgrade_work(struct work_struct *work)
     cts_release_firmware(firmware);
 
 end:
-    if (ret == 0)
+    if (ret == 0 && !cts_dev->rtdata.suspended)
         cts_start_device(cts_dev);
 
     cts_unlock_device(cts_dev);
