@@ -2302,7 +2302,7 @@ s = open(p, "r").read()
 
 marker = "X6525_TIER2_GPU_OC"
 if marker in s:
-    for req in ("gpu_gpll_rate_khz", "gpu_oc_enabled", "have_map4", "park_slot"):
+    for req in ("gpu_gpll_rate_khz", "gpu_oc_enabled", "have_map4", "mali_park_and_set_gpll", "mali_sync_gpll_rate_khz"):
         if req not in s:
             raise SystemExit(f"ERROR: partial {marker} patch detected (missing {req}) in {p}")
     print(f"[OK] {marker} already applied to {p}")
@@ -2329,8 +2329,88 @@ static struct gpu_dvfs_context gpu_dvfs_ctx=
 };
 
 /* X6525_TIER2_GPU_OC: dynamic GPLL rate + Gear 3 (850 mV cap) state */
-static u32 gpu_gpll_rate_khz = 850000;
-static bool gpu_oc_enabled;""",
+static u32 gpu_gpll_rate_khz;
+static bool gpu_oc_enabled;
+
+static void mali_sync_gpll_rate_khz(void)
+{
+\tunsigned long rate_hz;
+
+\tif (gpu_dvfs_ctx.gpu_clk_num <= 4 || !gpu_dvfs_ctx.gpu_clk_src[4])
+\t\treturn;
+\trate_hz = clk_get_rate(gpu_dvfs_ctx.gpu_clk_src[4]);
+\tif (rate_hz)
+\t\tgpu_gpll_rate_khz = (u32)(rate_hz / FREQ_KHZ);
+}
+
+static int mali_park_and_set_gpll(u32 target_khz, int *park_slot_out)
+{
+\tint park_slot = (gpu_dvfs_ctx.freq_list_len > 3 &&
+\t\t\t gpu_dvfs_ctx.freq_list[3].clk_src !=
+\t\t\t gpu_dvfs_ctx.gpu_clk_src[4]) ? 3 : 0;
+\tu32 park_idx = gpu_dvfs_ctx.freq_list[park_slot].dvfs_index;
+\tu32 park_map = 0, map4 = 0, cgm_dbg = 0, st_dbg = 0;
+\tu32 park_sel = 0, gpll_sel = 0, cur_sel = 0;
+\tbool have_park_sel = false, have_gpll_sel = false, parked = false;
+\tint tries, ret;
+
+\tif (park_slot_out)
+\t\t*park_slot_out = park_slot;
+
+\tif (!regmap_read(gpu_dvfs_ctx.gpu_dvfs_apb_base_ptr,
+\t\t\t REG_GPU_DVFS_APB_RF_GPU_CORE_INDEX0_MAP + 4 * park_idx,
+\t\t\t &park_map)) {
+\t\tpark_sel = park_map & MASK_GPU_DVFS_APB_RF_CGM_GPU_CORE_SEL_INDEX0;
+\t\thave_park_sel = true;
+\t}
+\tif (!regmap_read(gpu_dvfs_ctx.gpu_dvfs_apb_base_ptr,
+\t\t\t REG_GPU_DVFS_APB_RF_GPU_CORE_INDEX4_MAP,
+\t\t\t &map4)) {
+\t\tgpll_sel = map4 & MASK_GPU_DVFS_APB_RF_CGM_GPU_CORE_SEL_INDEX4;
+\t\thave_gpll_sel = true;
+\t}
+
+\tregmap_update_bits(gpu_dvfs_ctx.dvfs_index_cfg.regmap_ptr,
+\t\t\t   gpu_dvfs_ctx.dvfs_index_cfg.args[0],
+\t\t\t   gpu_dvfs_ctx.dvfs_index_cfg.args[1],
+\t\t\t   park_idx);
+
+\t/* Wait for HW DVFS mux + Top-DVFS voltage handshake to settle off GPLL */
+\tfor (tries = 0; tries < 50; tries++) {
+\t\tbool busy = false;
+
+\t\tudelay(10);
+\t\tif (!regmap_read(gpu_dvfs_ctx.gpu_dvfs_apb_base_ptr,
+\t\t\t\t REG_GPU_DVFS_APB_RF_GPU_DVFS_STATE_DBG,
+\t\t\t\t &st_dbg))
+\t\t\tbusy = !!(st_dbg & MASK_GPU_DVFS_APB_RF_GPU_TOP_DVFS_BUSY);
+\t\tif (!regmap_read(gpu_dvfs_ctx.gpu_dvfs_apb_base_ptr,
+\t\t\t\t REG_GPU_DVFS_APB_RF_GPU_DVFS_CGM_CFG_DBG,
+\t\t\t\t &cgm_dbg))
+\t\t\tcur_sel = (cgm_dbg & MASK_GPU_DVFS_APB_RF_CGM_GPU_CORE_SEL_DVFS) >> 12;
+
+\t\tif (!busy && ((have_park_sel && cur_sel == park_sel) ||
+\t\t\t      (!have_park_sel && have_gpll_sel && cur_sel != gpll_sel))) {
+\t\t\tparked = true;
+\t\t\tbreak;
+\t\t}
+\t}
+
+\tif (!parked && have_gpll_sel && cur_sel == gpll_sel) {
+\t\tpr_err("mali: hw dvfs still on gpll (sel=%u, st=0x%x) after 500us, aborting gpll retune\\n",
+\t\t       cur_sel, st_dbg);
+\t\treturn -ETIMEDOUT;
+\t}
+
+\tret = clk_set_rate(gpu_dvfs_ctx.gpu_clk_src[4],
+\t\t\t   (unsigned long)target_khz * FREQ_KHZ);
+\tif (ret) {
+\t\tmali_sync_gpll_rate_khz();
+\t\treturn ret;
+\t}
+\tgpu_gpll_rate_khz = target_khz;
+\treturn 0;
+}""",
     ),
     (
         "mali_freq_init Gear 3 850 mV cap",
@@ -2348,6 +2428,7 @@ static bool gpu_oc_enabled;""",
 \t\t\tbreak;
 \t\t}
 \t}
+\tmali_sync_gpll_rate_khz();
 \ti = 0;
 
 \tof_property_read_u32(dev->of_node, "sprd,dvfs-default", &i);
@@ -2389,30 +2470,23 @@ static bool gpu_oc_enabled;""",
 \t//update freq cfg
 \tregmap_update_bits(gpu_dvfs_ctx.freq_upd_cfg.regmap_ptr, gpu_dvfs_ctx.freq_upd_cfg.args[0], gpu_dvfs_ctx.freq_upd_cfg.args[1], 1);
 
-\t/* X6525_TIER2_GPU_OC: sync GPLL rate glitch-free before restoring GPLL-backed cur_index */
-\tif (gpu_oc_enabled && gpu_dvfs_ctx.gpu_clk_num > 4 && gpu_dvfs_ctx.freq_cur &&
-\t    gpu_dvfs_ctx.freq_cur->clk_src == gpu_dvfs_ctx.gpu_clk_src[4] &&
-\t    (u32)gpu_dvfs_ctx.freq_cur->freq != gpu_gpll_rate_khz) {
-\t\tint park_slot = (gpu_dvfs_ctx.freq_list_len > 3 &&
-\t\t\t\t gpu_dvfs_ctx.freq_list[3].clk_src !=
-\t\t\t\t gpu_dvfs_ctx.gpu_clk_src[4]) ? 3 : 0;
+\t/* X6525_TIER2_GPU_OC: refresh actual GPLL HW rate and sync glitch-free before restoring cur_index */
+\tif (gpu_oc_enabled && gpu_dvfs_ctx.gpu_clk_num > 4) {
+\t\tmali_sync_gpll_rate_khz();
+\t\tif (gpu_dvfs_ctx.freq_cur &&
+\t\t    gpu_dvfs_ctx.freq_cur->clk_src == gpu_dvfs_ctx.gpu_clk_src[4] &&
+\t\t    (u32)gpu_dvfs_ctx.freq_cur->freq != gpu_gpll_rate_khz) {
+\t\t\tint park_slot = 0, gpll_ret;
 
-\t\tregmap_update_bits(gpu_dvfs_ctx.dvfs_index_cfg.regmap_ptr,
-\t\t\t\t   gpu_dvfs_ctx.dvfs_index_cfg.args[0],
-\t\t\t\t   gpu_dvfs_ctx.dvfs_index_cfg.args[1],
-\t\t\t\t   gpu_dvfs_ctx.freq_list[park_slot].dvfs_index);
-\t\tudelay(20);
-\t\tret = clk_set_rate(gpu_dvfs_ctx.gpu_clk_src[4],
-\t\t\t\t   (unsigned long)gpu_dvfs_ctx.freq_cur->freq * FREQ_KHZ);
-\t\tif (ret) {
-\t\t\tpr_err("mali: gpll clk_set_rate(%d kHz) failed: %d, staying at %d kHz\\n",
-\t\t\t       gpu_dvfs_ctx.freq_cur->freq, ret,
-\t\t\t       gpu_dvfs_ctx.freq_list[park_slot].freq);
-\t\t\tgpu_dvfs_ctx.cur_index = park_slot;
-\t\t\tgpu_dvfs_ctx.freq_cur = &gpu_dvfs_ctx.freq_list[park_slot];
-\t\t\tgpu_dvfs_ctx.cur_voltage = gpu_dvfs_ctx.freq_cur->volt;
-\t\t} else {
-\t\t\tgpu_gpll_rate_khz = (u32)gpu_dvfs_ctx.freq_cur->freq;
+\t\t\tgpll_ret = mali_park_and_set_gpll((u32)gpu_dvfs_ctx.freq_cur->freq, &park_slot);
+\t\t\tif (gpll_ret) {
+\t\t\t\tpr_err("mali: gpll clk_set_rate(%d kHz) failed: %d, staying at %d kHz\\n",
+\t\t\t\t       gpu_dvfs_ctx.freq_cur->freq, gpll_ret,
+\t\t\t\t       gpu_dvfs_ctx.freq_list[park_slot].freq);
+\t\t\t\tgpu_dvfs_ctx.cur_index = park_slot;
+\t\t\t\tgpu_dvfs_ctx.freq_cur = &gpu_dvfs_ctx.freq_list[park_slot];
+\t\t\t\tgpu_dvfs_ctx.cur_voltage = gpu_dvfs_ctx.freq_cur->volt;
+\t\t\t}
 \t\t}
 \t}
 
@@ -2448,21 +2522,13 @@ static bool gpu_oc_enabled;""",
 \t\t//set frequency
 \t\tif (gpu_dvfs_ctx.gpu_power_on && gpu_dvfs_ctx.gpu_clock_on)
 \t\t{
-\t\t\t/* X6525_TIER2_GPU_OC: glitch-free twpll-768m park before GPLL retune */
+\t\t\t/* X6525_TIER2_GPU_OC: glitch-free twpll-768m park + HW DVFS poll before GPLL retune */
 \t\t\tif (gpu_oc_enabled && gpu_dvfs_ctx.gpu_clk_num > 4 &&
 \t\t\t    target->clk_src == gpu_dvfs_ctx.gpu_clk_src[4] &&
 \t\t\t    (u32)target->freq != gpu_gpll_rate_khz) {
-\t\t\t\tint park_slot = (gpu_dvfs_ctx.freq_list_len > 3 &&
-\t\t\t\t\t\t gpu_dvfs_ctx.freq_list[3].clk_src !=
-\t\t\t\t\t\t gpu_dvfs_ctx.gpu_clk_src[4]) ? 3 : 0;
+\t\t\t\tint park_slot = 0;
 
-\t\t\t\tregmap_update_bits(gpu_dvfs_ctx.dvfs_index_cfg.regmap_ptr,
-\t\t\t\t\t\t   gpu_dvfs_ctx.dvfs_index_cfg.args[0],
-\t\t\t\t\t\t   gpu_dvfs_ctx.dvfs_index_cfg.args[1],
-\t\t\t\t\t\t   gpu_dvfs_ctx.freq_list[park_slot].dvfs_index);
-\t\t\t\tudelay(20);
-\t\t\t\tret = clk_set_rate(gpu_dvfs_ctx.gpu_clk_src[4],
-\t\t\t\t\t\t   (unsigned long)target->freq * FREQ_KHZ);
+\t\t\t\tret = mali_park_and_set_gpll((u32)target->freq, &park_slot);
 \t\t\t\tif (ret) {
 \t\t\t\t\tpr_err("mali: gpll clk_set_rate(%d kHz) failed: %d, staying at %d kHz\\n",
 \t\t\t\t\t       target->freq, ret,
@@ -2473,7 +2539,6 @@ static bool gpu_oc_enabled;""",
 \t\t\t\t\tup(gpu_dvfs_ctx.sem);
 \t\t\t\t\treturn ret;
 \t\t\t\t}
-\t\t\t\tgpu_gpll_rate_khz = (u32)target->freq;
 \t\t\t}
 \t\t\t//set dvfs index, 0: 384M 1:512M 2:614.4M 3:768M 4:850M 5:900M
 \t\t\tregmap_update_bits(gpu_dvfs_ctx.dvfs_index_cfg.regmap_ptr, gpu_dvfs_ctx.dvfs_index_cfg.args[0], gpu_dvfs_ctx.dvfs_index_cfg.args[1], target->dvfs_index);
