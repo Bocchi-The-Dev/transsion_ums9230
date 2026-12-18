@@ -412,6 +412,7 @@ VD_BLK_SZ=0;
 #    alone lets open() pass but rejects actual dd writes!)
 if [ -x "\$BIN/lptools_static" ]; then
   [ -e /dev/block/mapper/vendor_dlkm-verity ] && "\$BIN/lptools_static" unmap vendor_dlkm-verity 2>/dev/null || true;
+  [ -n "\${SLOT}" ] && [ -e "/dev/block/mapper/vendor_dlkm\${SLOT}-verity" ] && "\$BIN/lptools_static" unmap "vendor_dlkm\${SLOT}-verity" 2>/dev/null || true;
   if "\$BIN/lptools_static" unmap "vendor_dlkm\${SLOT}" 2>/dev/null || [ -z "\$VD_BLK" ]; then
     if [ "\$VD_IMG_SZ" -gt "\$VD_BLK_SZ" ]; then
       ui_print "  -> Resizing logical vendor_dlkm\${SLOT} (\$VD_BLK_SZ -> \$VD_IMG_SZ)...";
@@ -586,7 +587,10 @@ patch_cpio_file() {
           sed -i \
             -e 's/,avb_keys=[^,[:space:]]*//g' \
             -e 's/,avb=[^,[:space:]]*//g' \
-            -e 's/,avb\([,[:space:]]\|\$\)/\1/g' \
+            -e 's/,avb,/,/g' \
+            -e 's/,avb\([[:space:]]\)/\1/g' \
+            -e 's/,avb\$//g' \
+            -e 's/\([[:space:]]\)avb,/\1/g' \
             -e 's/avb=[^,[:space:]]*,//g' \
             -e 's/avb_keys=[^,[:space:]]*,//g' \
             "\$fst_tmp/f_\$fcnt";
@@ -639,22 +643,78 @@ ui_print "  -> vendor_boot\${SLOT} flashed & AVBf-verified (\$MOD_PATCHED ramdis
 # ============================================================================
 ui_print " ";
 IS_M5A=0;
-if grep -q 'androidboot.hardware=ums9230_1h10' /proc/cmdline 2>/dev/null \
-   || [ "\$(getprop ro.boot.hardware 2>/dev/null)" = "ums9230_1h10" ] \
-   || [ "\$(getprop ro.hardware 2>/dev/null)" = "ums9230_1h10" ] \
-   || tr '\0' ' ' < /proc/device-tree/sprd,sc-id 2>/dev/null | grep -q 'ums9230 1h10'; then
-  IS_M5A=1;
-fi;
+DTBO_UNSIGNED_WARN=0;
+CMDLINE_HW=\$(cat /proc/cmdline 2>/dev/null || true);
+SCID_STR=\$(tr '\0' ' ' < /proc/device-tree/sprd,sc-id 2>/dev/null || true);
+PROD_STR="\$(getprop ro.product.device 2>/dev/null)|\$(getprop ro.product.vendor.device 2>/dev/null)|\$(getprop ro.build.product 2>/dev/null)|\$(getprop ro.product.model 2>/dev/null)";
+# Never misidentify Infinix X6525 / X6528 / X6528B as M5A (even in generic ums9230_1h10 recovery)
+case "\$CMDLINE_HW|\$SCID_STR|\$PROD_STR" in
+  *[Xx]6525*|*[Xx]6528*)
+    IS_M5A=0;
+    ;;
+  *androidboot.hardware=ums9230_1h10*|*"ums9230 1h10"*)
+    IS_M5A=1;
+    ;;
+  *)
+    case "\$(getprop ro.boot.hardware 2>/dev/null)|\$(getprop ro.hardware 2>/dev/null)" in
+      *ums9230_1h10*) IS_M5A=1 ;;
+    esac;
+    ;;
+esac;
+
+# Pure-POSIX AVB signature verifier for dtbo block device (checks AVBf -> AVB0 algo in 1..6 & auth_sz>0)
+be32_file() {
+  set -- \$(od -An -t u1 -j "\$2" -N 4 "\$1" 2>/dev/null);
+  [ "\$#" -eq 4 ] || { echo 0; return 1; };
+  echo \$(( (\$1 * 16777216) + (\$2 * 65536) + (\$3 * 256) + \$4 ));
+}
+check_dtbo_avb_signed() {
+  local blk="\$1" sz ftr_f="\$AKHOME/_dtbo_ftr" vbm_f="\$AKHOME/_dtbo_vbm";
+  local fmagic vmagic voff_hi voff_lo auth_hi auth_lo algo;
+  rm -f "\$ftr_f" "\$vbm_f";
+  sz=\$(blockdev --getsize64 "\$blk" 2>/dev/null || wc -c < "\$blk" 2>/dev/null || echo 0);
+  sz=\$(printf '%s' "\$sz" | tr -d ' \t\r\n');
+  [ -n "\$sz" ] && [ "\$sz" -ge 4096 ] || return 1;
+  dd if="\$blk" of="\$ftr_f" bs=64 skip=\$(( sz / 64 - 1 )) count=1 2>/dev/null || return 1;
+  fmagic=\$(dd if="\$ftr_f" bs=4 count=1 2>/dev/null || true);
+  if [ "\$fmagic" != "AVBf" ]; then
+    rm -f "\$ftr_f";
+    return 1;
+  fi;
+  voff_hi=\$(be32_file "\$ftr_f" 20) || { rm -f "\$ftr_f"; return 1; };
+  voff_lo=\$(be32_file "\$ftr_f" 24) || { rm -f "\$ftr_f"; return 1; };
+  rm -f "\$ftr_f";
+  if [ "\$voff_hi" -ne 0 ] || [ "\$voff_lo" -lt 64 ] || [ \$(( voff_lo + 256 )) -gt "\$sz" ]; then
+    return 1;
+  fi;
+  if [ \$(( voff_lo % 64 )) -eq 0 ]; then
+    dd if="\$blk" of="\$vbm_f" bs=64 skip=\$(( voff_lo / 64 )) count=1 2>/dev/null || return 1;
+  else
+    dd if="\$blk" of="\$vbm_f" bs=1 skip="\$voff_lo" count=32 2>/dev/null || return 1;
+  fi;
+  vmagic=\$(dd if="\$vbm_f" bs=4 count=1 2>/dev/null || true);
+  auth_hi=\$(be32_file "\$vbm_f" 12) || { rm -f "\$vbm_f"; return 1; };
+  auth_lo=\$(be32_file "\$vbm_f" 16) || { rm -f "\$vbm_f"; return 1; };
+  algo=\$(be32_file "\$vbm_f" 28) || { rm -f "\$vbm_f"; return 1; };
+  rm -f "\$vbm_f";
+  if [ "\$vmagic" = "AVB0" ] && [ "\$algo" -ge 1 ] && [ "\$algo" -le 6 ] && [ \$(( auth_hi + auth_lo )) -gt 0 ]; then
+    DTBO_AVB_ALGO="\$algo";
+    return 0;
+  fi;
+  return 1;
+}
 
 DTBO_BLK=\$(find_part_block dtbo) || abort "dtbo\${SLOT} block device not found!";
 if [ "\$IS_M5A" = "1" ]; then
   ui_print "[3/4] Preserving OEM-signed dtbo\${SLOT} for FreeYond M5A (ums9230_1h10)...";
-  if dd if="\$DTBO_BLK" bs=4096 count=256 2>/dev/null | tr '\0' '\n' | grep -q 'avbtool 1.3.0'; then
-    ui_print "  !! ACTION REQUIRED: dtbo\${SLOT} currently has an unsigned custom DTBO!";
-    ui_print "  !! M5A LK enforces Trusty RSA-4096 verification on dtbo even when unlocked.";
-    ui_print "  !! Restore stock M5A dtbo.img to dtbo\${SLOT} before rebooting!";
+  DTBO_AVB_ALGO=0;
+  if check_dtbo_avb_signed "\$DTBO_BLK"; then
+    ui_print "  -> dtbo\${SLOT} verified OEM-signed (AVB algo=\$DTBO_AVB_ALGO) and kept untouched!";
   else
-    ui_print "  -> dtbo\${SLOT} kept untouched (required by M5A LK Trusty verification)!";
+    DTBO_UNSIGNED_WARN=1;
+    ui_print "  !! ACTION REQUIRED: dtbo\${SLOT} is NOT OEM-signed (unsigned/custom or missing AVB)!";
+    ui_print "  !! M5A LK enforces Trusty RSA-4096 verification on dtbo even when unlocked (verify ret=3).";
+    ui_print "  !! Restore stock M5A dtbo.img to dtbo\${SLOT} before rebooting!";
   fi;
 else
   ui_print "[3/4] Flashing dtbo\${SLOT} (21 stock board IDs + AVBf)...";
@@ -682,7 +742,11 @@ fi;
 ui_print " ";
 ui_print "==============================================";
 ui_print " Helix Tweaked v1.1 flash COMPLETE (slot \${SLOT:-single})!";
-ui_print " Reboot to System (or Recovery to verify).";
+if [ "\$DTBO_UNSIGNED_WARN" = "1" ]; then
+  ui_print " !! WARNING: Restore stock M5A dtbo.img to dtbo\${SLOT} before rebooting !!";
+else
+  ui_print " Reboot to System (or Recovery to verify).";
+fi;
 ui_print "==============================================";
 AK3EOF
 chmod 755 "$PKGROOT/anykernel.sh"
