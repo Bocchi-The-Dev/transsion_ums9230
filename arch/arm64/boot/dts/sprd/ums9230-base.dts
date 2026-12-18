@@ -276,14 +276,6 @@
 
 };
 
-&adi_bus {
-	sprd,psci-reboot = <1>;
-};
-
-&pmic_pwroff {
-	sprd,psci-poweroff = <1>;
-};
-
 &uart0 {
 	status = "okay";
 };
