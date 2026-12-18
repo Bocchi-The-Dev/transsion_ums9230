@@ -30,16 +30,10 @@
 #endif
 #include "pulsecore_internal.h"
 
-enum pc_ram_tier {
-	PC_TIER_2GB = 0,
-	PC_TIER_4GB,
-	PC_TIER_6GB,
-	PC_TIER_8GB,
-	PC_TIER_MAX,
-};
-
-static const char * const tier_names[PC_TIER_MAX] = {
-	"2gb", "4gb", "6gb", "8gb+",
+static const char * const tier_names[PC_RAM_TIER_MAX] = {
+	[PC_RAM_3GB]	= "3gb",
+	[PC_RAM_4GB]	= "4gb",
+	[PC_RAM_8GB]	= "8gb+",
 };
 
 struct ms_tier_cfg {
@@ -58,15 +52,14 @@ struct ms_tier_cfg {
 #define MS_DECAY_STEP		32
 #define MS_ANCHOR_IDLE_MAX_NS	500000ULL /* allow idle rescue once waiting >= 0.5ms */
 
-static const struct ms_tier_cfg ms_tiers[PC_TIER_MAX] = {
-	[PC_TIER_2GB] = { 3000, 160, 160, 384,  900, false },
-	[PC_TIER_4GB] = { 3500, 224, 256, 256,  900, true  },
-	[PC_TIER_6GB] = { 5000, 144, 160, 192,  700, true  },
-	[PC_TIER_8GB] = { 8000,  80,  96, 128,  500, false },
+static const struct ms_tier_cfg ms_tiers[PC_RAM_TIER_MAX] = {
+	[PC_RAM_3GB] = { 3000, 160, 160, 384,  900, false },
+	[PC_RAM_4GB] = { 3500, 224, 256, 256,  900, true  },
+	[PC_RAM_8GB] = { 6500, 112, 128, 160,  600, true  },
 };
 
 static atomic_t ms_enabled		= ATOMIC_INIT(1);
-static atomic_t ms_tier			= ATOMIC_INIT(PC_TIER_4GB);
+static atomic_t ms_tier			= ATOMIC_INIT(PC_RAM_4GB);
 static atomic_t ms_spike_level		= ATOMIC_INIT(0); /* 0..MS_SPIKE_CAP */
 static atomic_long_t ms_last_decay_jiffies = ATOMIC_LONG_INIT(0);
 
@@ -93,7 +86,7 @@ static DEFINE_PER_CPU(unsigned long, ms_stat_audio_shielded);
 
 static void ms_apply_tier(int tier)
 {
-	if (tier < 0 || tier >= PC_TIER_MAX)
+	if (tier < 0 || tier >= PC_RAM_TIER_MAX)
 		return;
 	WRITE_ONCE(burst_threshold_us, ms_tiers[tier].burst_threshold_us);
 	WRITE_ONCE(bg_burst_penalty, ms_tiers[tier].bg_burst_penalty);
@@ -112,10 +105,10 @@ static void ms_apply_profile(const struct pc_profile_data *cfg)
 	WRITE_ONCE(profile_penalty_scale,
 		   clamp(cfg->ms_penalty_scale, 256U, 2048U));
 	WRITE_ONCE(bg_little_contain, cfg->ms_bg_little_contain ? 1U : 0U);
-	if (tier == PC_TIER_2GB) {
-		bool allow = (cfg == &pc_profiles[PC_PROFILE_SMOOTH] ||
+	if (tier == PC_RAM_3GB) {
+		bool allow = (cfg == &pc_profiles[PC_PROFILE_BALANCED] ||
 			      cfg == &pc_profiles[PC_PROFILE_GAMING] ||
-			      cfg == &pc_profiles[PC_PROFILE_ULTRA]);
+			      cfg == &pc_profiles[PC_PROFILE_PERFORMANCE]);
 
 		WRITE_ONCE(protect_fg_preempt,
 			   (allow && cfg->ms_protect_fg_preempt) ? 1U : 0U);
@@ -127,15 +120,7 @@ static void ms_apply_profile(const struct pc_profile_data *cfg)
 
 static int ms_detect_tier(void)
 {
-	u64 mb = ((u64)pc_totalram_pages() << (PAGE_SHIFT - 10)) >> 10;
-
-	if (mb <= 3200)
-		return PC_TIER_2GB;
-	if (mb <= 4608)
-		return PC_TIER_4GB;
-	if (mb <= 6656)
-		return PC_TIER_6GB;
-	return PC_TIER_8GB;
+	return (int)pc_ram_tier();
 }
 
 /*
@@ -557,7 +542,7 @@ int ms_telemetry_snprint(char *buf, size_t size)
 	return scnprintf(buf, size,
 			 "ms_enabled=%d\nms_tier=%s\nms_pressure=%d\nms_io_pressure=%d\nms_little_steers=%lu\nms_eevdf_fast=%lu\nms_eevdf_defer=%lu\nms_anchored=%lu\nms_audio_shielded=%lu\n",
 			 atomic_read(&ms_enabled),
-			 (t >= 0 && t < PC_TIER_MAX) ? tier_names[t] : "unknown",
+			 (t >= 0 && t < PC_RAM_TIER_MAX) ? tier_names[t] : "unknown",
 			 ms_pressure_now(),
 			 pulsecore_memsched_io_pressure(),
 			 little, eevdf_f, eevdf_d, anch, aud);
@@ -585,7 +570,7 @@ static ssize_t ram_tier_show(struct kobject *k, struct kobj_attribute *a,
 {
 	int t = atomic_read(&ms_tier);
 
-	if (t < 0 || t >= PC_TIER_MAX)
+	if (t < 0 || t >= PC_RAM_TIER_MAX)
 		return scnprintf(buf, PAGE_SIZE, "unknown\n");
 	return scnprintf(buf, PAGE_SIZE, "%s\n", tier_names[t]);
 }
@@ -647,7 +632,7 @@ static ssize_t stats_show(struct kobject *k, struct kobj_attribute *a,
 
 	return scnprintf(buf, PAGE_SIZE,
 			 "tier=%s pressure=%d io_pressure=%d spike=%d burst_us=%u penalty=%u extra=%u discount=%u penalized=%lu discounted=%lu shielded=%lu little_steers=%lu eevdf_fast=%lu eevdf_defer=%lu anchored=%lu memstalls=%lu\n",
-			 (t >= 0 && t < PC_TIER_MAX) ? tier_names[t] : "unknown",
+			 (t >= 0 && t < PC_RAM_TIER_MAX) ? tier_names[t] : "unknown",
 			 ms_pressure_now(),
 			 pulsecore_memsched_io_pressure(),
 			 ms_spike_now(),

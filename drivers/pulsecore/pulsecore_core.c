@@ -1,13 +1,16 @@
 /* SPDX-License-Identifier: GPL-2.0 */
 /*
- * PulseCore core (v1.5.0): /sys/kernel/pulsecore/ registry, live 6-profile
- * state machine (balanced, battery, smooth, bypass, gaming, ultra), SleepPulse
- * display state, GamePulse auto-gaming overlay, unified HW bypass charging,
- * CASS steering helpers, PulseGov & PulseGPU parameter sync, late_initcall
- * safe activation, Mali AXI QoS DT fixup, and unified single-syscall telemetry.
+ * PulseCore core (v2.0.0): /sys/kernel/pulsecore/ registry, runtime hardware
+ * profiler (RAM tier, eMMC/UFS storage, device ID, panel Hz), live 4-profile
+ * state machine (battery, balanced, gaming, performance + compat aliases),
+ * SleepPulse display state, GamePulse auto-gaming overlay, unified HW bypass
+ * charging, Mali GPU OC sysfs bridge, CASS steering helpers, PulseGov &
+ * PulseGPU parameter sync, late_initcall safe activation, Mali AXI QoS DT
+ * fixup, and unified single-syscall telemetry.
  */
 #define pr_fmt(fmt) KBUILD_MODNAME ": " fmt
 
+#include <linux/init.h>
 #include <linux/module.h>
 #include <linux/jiffies.h>
 #include <linux/kobject.h>
@@ -32,9 +35,28 @@ MODULE_DESCRIPTION("PulseCore kernel QoL, governor & stability engine (v" PULSEC
 struct kobject *pc_root_kobj;
 /* Stay dormant during early boot until late_initcall finishes all subsystem init. */
 static atomic_t pc_state_enabled = ATOMIC_INIT(0);
-static atomic_t pc_state_profile = ATOMIC_INIT(PC_PROFILE_SMOOTH);
+static atomic_t pc_state_profile = ATOMIC_INIT(PC_PROFILE_BALANCED);
 static atomic_t pc_state_prof_gen = ATOMIC_INIT(1);
-static bool pc_low_ram_flag __read_mostly;
+static struct pc_hw_profile pc_hw __read_mostly = {
+	.ram_tier		= PC_RAM_4GB,
+	.storage		= PC_STORAGE_EMMC,
+	.device			= PC_DEV_UNKNOWN,
+	.panel_refresh_hz	= 60,
+};
+
+static const char * const pc_ram_tier_names[PC_RAM_TIER_MAX] = {
+	[PC_RAM_3GB]	= "3GB",
+	[PC_RAM_4GB]	= "4GB",
+	[PC_RAM_8GB]	= "8GB",
+};
+
+static const char * const pc_device_names[PC_DEV_MAX] = {
+	[PC_DEV_UNKNOWN]	= "unknown",
+	[PC_DEV_X6525]		= "X6525",
+	[PC_DEV_X6528]		= "X6528",
+	[PC_DEV_X6528B]		= "X6528B",
+	[PC_DEV_M5A]		= "M5A",
+};
 
 /* SleepPulse display power state (1 = screen on, 0 = screen off). */
 static atomic_t pc_screen_on = ATOMIC_INIT(1);
@@ -51,9 +73,48 @@ static unsigned long pc_game_3d_since;
 static unsigned long pc_game_feas_since;
 static unsigned long pc_game_quiet_since;
 
+const struct pc_hw_profile *pc_hw_profile(void)
+{
+	return &pc_hw;
+}
+
+enum pc_ram_tier pc_ram_tier(void)
+{
+	return pc_hw.ram_tier;
+}
+
+bool pc_is_ufs(void)
+{
+	return pc_hw.storage == PC_STORAGE_UFS;
+}
+
+enum pc_device_id pc_device_id(void)
+{
+	return pc_hw.device;
+}
+
+unsigned int pc_panel_hz(void)
+{
+	return pc_hw.panel_refresh_hz;
+}
+
+const char *pc_ram_tier_name(enum pc_ram_tier tier)
+{
+	if (tier < 0 || tier >= PC_RAM_TIER_MAX)
+		return "unknown";
+	return pc_ram_tier_names[tier];
+}
+
+const char *pc_device_name(enum pc_device_id dev)
+{
+	if (dev < 0 || dev >= PC_DEV_MAX)
+		return "unknown";
+	return pc_device_names[dev];
+}
+
 bool pc_is_low_ram(void)
 {
-	return pc_low_ram_flag;
+	return pc_hw.ram_tier == PC_RAM_3GB;
 }
 
 /* Hardware Bypass Charging (Charge Separation) state */
@@ -63,53 +124,16 @@ static atomic_t pc_bypass_want = ATOMIC_INIT(0);
 static pulsecore_bypass_cb_t pc_bypass_cb;
 static void *pc_bypass_data;
 
+/* Mali GPU OC runtime cap & fallback bridge state */
+static DEFINE_MUTEX(pc_gpu_oc_lock);
+static int (*pc_gpu_oc_set_cb)(u32 khz, void *data);
+static u32 (*pc_gpu_oc_get_cb)(void *data);
+static int (*pc_gpu_oc_fb_cb)(void *data);
+static void *pc_gpu_oc_data;
+static u32 pc_gpu_oc_cached_khz = 850000U;
+static bool pc_gpu_oc_user_set;
+
 const struct pc_profile_data pc_profiles[PC_PROFILE_MAX] = {
-	[PC_PROFILE_BALANCED] = {
-		.tf_max_current_ua	= 2000000,
-		.tf_throttle_current_ua	= 1100000,
-		.tf_bypass_current_ua	= 2000000,
-		.tf_charge_cap		= false,
-		.tf_hw_bypass		= false,
-		.mp_swappiness_bias	= 0,
-		.mp_mglru_min_ttl_ms	= 0,
-		.mp_touch_ttl_boost_ms	= 0,
-		.mp_fg_chain_depth	= 3,
-		.mp_fg_swap_cluster	= 2,
-		.ms_penalty_scale	= 1024,
-		.ms_protect_fg_preempt	= true,
-		.ms_bg_little_contain	= true,
-		.fp_input_boost_ms	= 85,
-		.fp_scroll_boost_ms	= 110,
-		.fp_launch_boost_ms	= 450,
-		.fp_util_clamp_min	= 256,
-		.fp_launch_util_min	= 460,
-		.fp_launch_cass_uclamp	= 580,
-		.fp_fg_cass_uclamp	= 0,
-		.fp_devfreq_floor_pct	= 30,
-		.fp_idle_latency_cap_us	= 300,
-		.fp_thermal_derate	= true,
-		.io_fg_ra_boost_pct	= 150,
-		.io_bg_ra_cap_pct	= 60,
-		.bp_boost_ms		= 25,
-		.bp_util_floor		= 224,
-		.bp_cass_uclamp_min	= 320,
-		.pgov = {
-			.up_rate_limit_us	= 1000,
-			.down_rate_limit_us	= 8000,
-			.big_margin		= 22,
-			.little_margin		= 15,
-			.slope_gain		= 96,
-			.big_knee_pct		= 75,
-			.fg_floor_util		= 0,
-		},
-		.pgpu = {
-			.upthreshold		= 80,
-			.downdiff		= 12,
-			.slope_gain		= 88,
-			.hold_ms		= 35,
-			.floor_pct		= 30,
-		},
-	},
 	[PC_PROFILE_BATTERY] = {
 		.tf_max_current_ua	= 1500000,
 		.tf_throttle_current_ua	= 850000,
@@ -156,96 +180,50 @@ const struct pc_profile_data pc_profiles[PC_PROFILE_MAX] = {
 			.floor_pct		= 15,
 		},
 	},
-	[PC_PROFILE_SMOOTH] = {
-		.tf_max_current_ua	= 1900000,
-		.tf_throttle_current_ua	= 1050000,
+	[PC_PROFILE_BALANCED] = {
+		.tf_max_current_ua	= 2000000,
+		.tf_throttle_current_ua	= 1100000,
 		.tf_bypass_current_ua	= 2000000,
 		.tf_charge_cap		= false,
 		.tf_hw_bypass		= false,
 		.mp_swappiness_bias	= 0,
 		.mp_mglru_min_ttl_ms	= 0,
-		.mp_touch_ttl_boost_ms	= 0,
-		.mp_fg_chain_depth	= 3,
-		.mp_fg_swap_cluster	= 2,
-		.ms_penalty_scale	= 1280,
-		.ms_protect_fg_preempt	= true,
-		.ms_bg_little_contain	= true,
-		.fp_input_boost_ms	= 125,
-		.fp_scroll_boost_ms	= 160,
-		.fp_launch_boost_ms	= 600,
-		.fp_util_clamp_min	= 384,
-		.fp_launch_util_min	= 600,
-		.fp_launch_cass_uclamp	= 640,
-		.fp_fg_cass_uclamp	= 320,
-		.fp_devfreq_floor_pct	= 45,
-		.fp_idle_latency_cap_us	= 120,
-		.fp_thermal_derate	= true,
-		.io_fg_ra_boost_pct	= 200,
-		.io_bg_ra_cap_pct	= 45,
-		.bp_boost_ms		= 35,
-		.bp_util_floor		= 320,
-		.bp_cass_uclamp_min	= 384,
-		.pgov = {
-			.up_rate_limit_us	= 250,
-			.down_rate_limit_us	= 14000,
-			.big_margin		= 28,
-			.little_margin		= 18,
-			.slope_gain		= 128,
-			.big_knee_pct		= 68,
-			.fg_floor_util		= 160,
-		},
-		.pgpu = {
-			.upthreshold		= 70,
-			.downdiff		= 15,
-			.slope_gain		= 128,
-			.hold_ms		= 55,
-			.floor_pct		= 45,
-		},
-	},
-	[PC_PROFILE_BYPASS] = {
-		.tf_max_current_ua	= 2000000,
-		.tf_throttle_current_ua	= 1000000,
-		.tf_bypass_current_ua	= 2000000,
-		.tf_charge_cap		= true,
-		.tf_hw_bypass		= true,
-		.mp_swappiness_bias	= 0,
-		.mp_mglru_min_ttl_ms	= 0,
-		.mp_touch_ttl_boost_ms	= 0,
-		.mp_fg_chain_depth	= 3,
-		.mp_fg_swap_cluster	= 2,
+		.mp_touch_ttl_boost_ms	= 400,
+		.mp_fg_chain_depth	= 4,
+		.mp_fg_swap_cluster	= 4,
 		.ms_penalty_scale	= 1152,
 		.ms_protect_fg_preempt	= true,
 		.ms_bg_little_contain	= true,
-		.fp_input_boost_ms	= 110,
-		.fp_scroll_boost_ms	= 140,
+		.fp_input_boost_ms	= 95,
+		.fp_scroll_boost_ms	= 125,
 		.fp_launch_boost_ms	= 500,
-		.fp_util_clamp_min	= 320,
-		.fp_launch_util_min	= 540,
+		.fp_util_clamp_min	= 288,
+		.fp_launch_util_min	= 512,
 		.fp_launch_cass_uclamp	= 600,
-		.fp_fg_cass_uclamp	= 256,
-		.fp_devfreq_floor_pct	= 40,
+		.fp_fg_cass_uclamp	= 224,
+		.fp_devfreq_floor_pct	= 35,
 		.fp_idle_latency_cap_us	= 200,
 		.fp_thermal_derate	= true,
 		.io_fg_ra_boost_pct	= 175,
 		.io_bg_ra_cap_pct	= 50,
-		.bp_boost_ms		= 30,
-		.bp_util_floor		= 288,
+		.bp_boost_ms		= 25,
+		.bp_util_floor		= 256,
 		.bp_cass_uclamp_min	= 352,
 		.pgov = {
 			.up_rate_limit_us	= 500,
-			.down_rate_limit_us	= 12000,
-			.big_margin		= 25,
+			.down_rate_limit_us	= 10000,
+			.big_margin		= 24,
 			.little_margin		= 16,
-			.slope_gain		= 104,
+			.slope_gain		= 112,
 			.big_knee_pct		= 72,
-			.fg_floor_util		= 96,
+			.fg_floor_util		= 64,
 		},
 		.pgpu = {
-			.upthreshold		= 76,
+			.upthreshold		= 75,
 			.downdiff		= 14,
 			.slope_gain		= 104,
 			.hold_ms		= 45,
-			.floor_pct		= 40,
+			.floor_pct		= 35,
 		},
 	},
 	[PC_PROFILE_GAMING] = {
@@ -256,7 +234,7 @@ const struct pc_profile_data pc_profiles[PC_PROFILE_MAX] = {
 		.tf_hw_bypass		= true,
 		.mp_swappiness_bias	= -20,
 		.mp_mglru_min_ttl_ms	= 0,
-		.mp_touch_ttl_boost_ms	= 0,
+		.mp_touch_ttl_boost_ms	= 400,
 		.mp_fg_chain_depth	= 1,
 		.mp_fg_swap_cluster	= 3,
 		.ms_penalty_scale	= 1408,
@@ -294,7 +272,7 @@ const struct pc_profile_data pc_profiles[PC_PROFILE_MAX] = {
 			.floor_pct		= 55,
 		},
 	},
-	[PC_PROFILE_ULTRA] = {
+	[PC_PROFILE_PERFORMANCE] = {
 		.tf_max_current_ua	= 1800000,
 		.tf_throttle_current_ua	= 900000,
 		.tf_bypass_current_ua	= 2000000,
@@ -302,7 +280,7 @@ const struct pc_profile_data pc_profiles[PC_PROFILE_MAX] = {
 		.tf_hw_bypass		= true,
 		.mp_swappiness_bias	= -25,
 		.mp_mglru_min_ttl_ms	= 0,
-		.mp_touch_ttl_boost_ms	= 0,
+		.mp_touch_ttl_boost_ms	= 400,
 		.mp_fg_chain_depth	= 1,
 		.mp_fg_swap_cluster	= 3,
 		.ms_penalty_scale	= 1536,
@@ -343,7 +321,10 @@ const struct pc_profile_data pc_profiles[PC_PROFILE_MAX] = {
 };
 
 static const char * const pc_profile_names[PC_PROFILE_MAX] = {
-	"balanced", "battery", "smooth", "bypass", "gaming", "ultra",
+	[PC_PROFILE_BATTERY]		= "battery",
+	[PC_PROFILE_BALANCED]		= "balanced",
+	[PC_PROFILE_GAMING]		= "gaming",
+	[PC_PROFILE_PERFORMANCE]	= "performance",
 };
 
 struct pc_subsys_node pc_subsystems[PC_SUBSYS_MAX] = {
@@ -393,11 +374,11 @@ void pulsecore_get_gov_params(struct pulsecore_gov_params *out)
 	if (!out)
 		return;
 	if (p < 0 || p >= PC_PROFILE_MAX)
-		p = PC_PROFILE_SMOOTH;
+		p = PC_PROFILE_BALANCED;
 	if (pulsecore_game_is_active() &&
 	    p != PC_PROFILE_BATTERY &&
 	    p != PC_PROFILE_GAMING &&
-	    p != PC_PROFILE_ULTRA)
+	    p != PC_PROFILE_PERFORMANCE)
 		p = PC_PROFILE_GAMING;
 	*out = pc_profiles[p].pgov;
 }
@@ -410,11 +391,11 @@ void pulsecore_get_gpu_params(struct pulsecore_gpu_params *out)
 	if (!out)
 		return;
 	if (p < 0 || p >= PC_PROFILE_MAX)
-		p = PC_PROFILE_SMOOTH;
+		p = PC_PROFILE_BALANCED;
 	if (pulsecore_game_is_active() &&
 	    p != PC_PROFILE_BATTERY &&
 	    p != PC_PROFILE_GAMING &&
-	    p != PC_PROFILE_ULTRA)
+	    p != PC_PROFILE_PERFORMANCE)
 		p = PC_PROFILE_GAMING;
 	*out = pc_profiles[p].pgpu;
 }
@@ -498,7 +479,7 @@ void pulsecore_game_note_sample(unsigned int gpu_load_pct,
 			pulsecore_screen_is_on() &&
 			prof != PC_PROFILE_BATTERY &&
 			prof != PC_PROFILE_GAMING &&
-			prof != PC_PROFILE_ULTRA;
+			prof != PC_PROFILE_PERFORMANCE;
 	unsigned long now = jiffies;
 	unsigned long flags;
 	bool changed = false;
@@ -645,11 +626,43 @@ void pulsecore_unregister_bypass_charging_cb(void *data)
 }
 EXPORT_SYMBOL_GPL(pulsecore_unregister_bypass_charging_cb);
 
-bool pulsecore_bypass_charging_enabled(void)
+int pulsecore_register_gpu_oc_cap_cb(int (*set_cb)(u32 khz, void *data),
+				     u32 (*get_cb)(void *data),
+				     int (*fb_cb)(void *data),
+				     void *data)
 {
-	return atomic_read(&pc_bypass_charging) != 0;
+	int ret = 0;
+
+	if (!set_cb)
+		return -EINVAL;
+
+	mutex_lock(&pc_gpu_oc_lock);
+	pc_gpu_oc_set_cb = set_cb;
+	pc_gpu_oc_get_cb = get_cb;
+	pc_gpu_oc_fb_cb = fb_cb;
+	pc_gpu_oc_data = data;
+	if (pc_gpu_oc_user_set)
+		ret = set_cb(pc_gpu_oc_cached_khz, data);
+	else if (get_cb)
+		pc_gpu_oc_cached_khz = get_cb(data);
+	mutex_unlock(&pc_gpu_oc_lock);
+
+	return ret;
 }
-EXPORT_SYMBOL_GPL(pulsecore_bypass_charging_enabled);
+EXPORT_SYMBOL_GPL(pulsecore_register_gpu_oc_cap_cb);
+
+void pulsecore_unregister_gpu_oc_cap_cb(void *data)
+{
+	mutex_lock(&pc_gpu_oc_lock);
+	if (pc_gpu_oc_data == data) {
+		pc_gpu_oc_set_cb = NULL;
+		pc_gpu_oc_get_cb = NULL;
+		pc_gpu_oc_fb_cb = NULL;
+		pc_gpu_oc_data = NULL;
+	}
+	mutex_unlock(&pc_gpu_oc_lock);
+}
+EXPORT_SYMBOL_GPL(pulsecore_unregister_gpu_oc_cap_cb);
 
 /*
  * Unified CASS virtual uclamp.min floor for critical-path wakes
@@ -662,7 +675,7 @@ unsigned int pulsecore_cass_uclamp_min(struct task_struct *p)
 	if (!pc_running() || !p)
 		return 0;
 
-	bp_uc = pulsecore_binderpulse_cass_uclamp_min(p);
+	bp_uc = bp_cass_uclamp_min_for_task(p);
 	fp_uc = pulsecore_framepulse_cass_uclamp_min(p);
 	return max(bp_uc, fp_uc);
 }
@@ -716,6 +729,28 @@ static ssize_t enabled_store(struct kobject *kobj, struct kobj_attribute *a,
 	return count;
 }
 
+static int pc_set_bypass_charging_sync(bool val)
+{
+	int prev, ret = 0;
+
+	mutex_lock(&pc_bypass_lock);
+	prev = atomic_read(&pc_bypass_charging);
+	atomic_set(&pc_bypass_want, val ? 1 : 0);
+	atomic_set(&pc_bypass_charging, val ? 1 : 0);
+	if (pc_bypass_cb) {
+		ret = pc_bypass_cb(pc_bypass_data, val);
+		if (ret) {
+			atomic_set(&pc_bypass_charging, prev);
+			atomic_set(&pc_bypass_want, prev);
+		}
+	}
+	mutex_unlock(&pc_bypass_lock);
+
+	if (!ret)
+		pulsecore_thermflow_set_external_bypass(val);
+	return ret;
+}
+
 static ssize_t profile_show(struct kobject *kobj, struct kobj_attribute *a,
 			    char *buf)
 {
@@ -726,23 +761,44 @@ static ssize_t profile_show(struct kobject *kobj, struct kobj_attribute *a,
 static ssize_t profile_store(struct kobject *kobj, struct kobj_attribute *a,
 			     const char *buf, size_t count)
 {
-	int i;
+	int i, target = -1;
 	size_t len = strcspn(buf, " \t\r\n");
 
 	for (i = 0; i < PC_PROFILE_MAX; i++) {
 		if (strlen(pc_profile_names[i]) == len &&
 		    !strncmp(buf, pc_profile_names[i], len)) {
-			atomic_set(&pc_state_profile, i);
-			if (i == PC_PROFILE_BATTERY ||
-			    i == PC_PROFILE_GAMING ||
-			    i == PC_PROFILE_ULTRA)
-				pc_game_force_exit(false);
-			pc_apply_profile_all((enum pulsecore_profile)i);
-			pr_info("profile set to %s\n", pc_profile_names[i]);
-			return count;
+			target = i;
+			break;
 		}
 	}
-	return -EINVAL;
+
+	/* Backwards-compatible v1.x profile write aliases. */
+	if (target < 0) {
+		if (len == 6 && !strncmp(buf, "smooth", 6)) {
+			target = PC_PROFILE_BALANCED;
+		} else if (len == 5 && !strncmp(buf, "ultra", 5)) {
+			target = PC_PROFILE_PERFORMANCE;
+		} else if (len == 6 && !strncmp(buf, "bypass", 6)) {
+			int ret = pc_set_bypass_charging_sync(true);
+
+			if (ret)
+				return ret;
+			pr_info("profile alias 'bypass': enabled standalone bypass_charging (profile=%s)\n",
+				pulsecore_profile_name(pulsecore_profile()));
+			return count;
+		} else {
+			return -EINVAL;
+		}
+	}
+
+	atomic_set(&pc_state_profile, target);
+	if (target == PC_PROFILE_BATTERY ||
+	    target == PC_PROFILE_GAMING ||
+	    target == PC_PROFILE_PERFORMANCE)
+		pc_game_force_exit(false);
+	pc_apply_profile_all((enum pulsecore_profile)target);
+	pr_info("profile set to %s\n", pc_profile_names[target]);
+	return count;
 }
 
 static ssize_t available_profiles_show(struct kobject *k,
@@ -758,6 +814,70 @@ static ssize_t available_profiles_show(struct kobject *k,
 	return len;
 }
 
+static ssize_t hw_profile_show(struct kobject *kobj, struct kobj_attribute *a,
+			       char *buf)
+{
+	return scnprintf(buf, PAGE_SIZE,
+			 "ram_mb=%lu ram_tier=%s storage=%s device=%s panel_hz=%u\n",
+			 pc_hw.ram_mb,
+			 pc_ram_tier_name(pc_hw.ram_tier),
+			 pc_is_ufs() ? "UFS" : "eMMC",
+			 pc_device_name(pc_hw.device),
+			 pc_hw.panel_refresh_hz);
+}
+
+static ssize_t gpu_oc_max_khz_show(struct kobject *kobj,
+				   struct kobj_attribute *a, char *buf)
+{
+	u32 khz;
+
+	mutex_lock(&pc_gpu_oc_lock);
+	khz = pc_gpu_oc_get_cb ? pc_gpu_oc_get_cb(pc_gpu_oc_data) :
+				 pc_gpu_oc_cached_khz;
+	mutex_unlock(&pc_gpu_oc_lock);
+
+	return scnprintf(buf, PAGE_SIZE, "%u\n", khz);
+}
+
+static ssize_t gpu_oc_max_khz_store(struct kobject *kobj,
+				    struct kobj_attribute *a,
+				    const char *buf, size_t count)
+{
+	u32 khz;
+	int ret = 0;
+
+	if (kstrtou32(buf, 0, &khz))
+		return -EINVAL;
+	if (khz != 850000U && khz != 900000U)
+		return -EINVAL;
+
+	mutex_lock(&pc_gpu_oc_lock);
+	if (pc_gpu_oc_set_cb)
+		ret = pc_gpu_oc_set_cb(khz, pc_gpu_oc_data);
+	if (!ret) {
+		pc_gpu_oc_cached_khz = khz;
+		pc_gpu_oc_user_set = true;
+	}
+	mutex_unlock(&pc_gpu_oc_lock);
+
+	if (ret)
+		return ret;
+	pr_info("gpu_oc_max_khz set to %u\n", khz);
+	return count;
+}
+
+static ssize_t gpu_oc_fallback_show(struct kobject *kobj,
+				    struct kobj_attribute *a, char *buf)
+{
+	int fb;
+
+	mutex_lock(&pc_gpu_oc_lock);
+	fb = pc_gpu_oc_fb_cb ? (pc_gpu_oc_fb_cb(pc_gpu_oc_data) ? 1 : 0) : 0;
+	mutex_unlock(&pc_gpu_oc_lock);
+
+	return scnprintf(buf, PAGE_SIZE, "%d\n", fb);
+}
+
 static ssize_t bypass_charging_show(struct kobject *kobj,
 				    struct kobj_attribute *a, char *buf)
 {
@@ -770,27 +890,14 @@ static ssize_t bypass_charging_store(struct kobject *kobj,
 				     const char *buf, size_t count)
 {
 	bool val;
-	int prev, ret = 0;
+	int ret;
 
 	if (kstrtobool(buf, &val))
 		return -EINVAL;
 
-	mutex_lock(&pc_bypass_lock);
-	prev = atomic_read(&pc_bypass_charging);
-	atomic_set(&pc_bypass_want, val ? 1 : 0);
-	atomic_set(&pc_bypass_charging, val ? 1 : 0);
-	if (pc_bypass_cb) {
-		ret = pc_bypass_cb(pc_bypass_data, val);
-		if (ret) {
-			atomic_set(&pc_bypass_charging, prev);
-			atomic_set(&pc_bypass_want, prev);
-		}
-	}
-	mutex_unlock(&pc_bypass_lock);
-
+	ret = pc_set_bypass_charging_sync(val);
 	if (ret)
 		return ret;
-	pulsecore_thermflow_set_external_bypass(val);
 	pr_info("hardware bypass_charging set to %d\n", val ? 1 : 0);
 	return count;
 }
@@ -860,10 +967,15 @@ static ssize_t telemetry_show(struct kobject *kobj, struct kobj_attribute *a,
 	ssize_t len = 0;
 
 	len += scnprintf(buf + len, PAGE_SIZE - len,
-			 "version=%s\nenabled=%d\nprofile=%s\nscreen_on=%d\nauto_game_mode=%d\ngame_active=%d\nhw_bypass=%d\n",
+			 "version=%s\nenabled=%d\nprofile=%s\nhw_ram_mb=%lu\nhw_ram_tier=%s\nhw_storage=%s\nhw_device=%s\nhw_panel_hz=%u\nscreen_on=%d\nauto_game_mode=%d\ngame_active=%d\nhw_bypass=%d\n",
 			 PULSECORE_VERSION,
 			 pc_running() ? 1 : 0,
 			 pulsecore_profile_name(pulsecore_profile()),
+			 pc_hw.ram_mb,
+			 pc_ram_tier_name(pc_hw.ram_tier),
+			 pc_is_ufs() ? "UFS" : "eMMC",
+			 pc_device_name(pc_hw.device),
+			 pc_hw.panel_refresh_hz,
 			 pulsecore_screen_is_on() ? 1 : 0,
 			 atomic_read(&pc_auto_game_mode) ? 1 : 0,
 			 pulsecore_game_is_active() ? 1 : 0,
@@ -886,6 +998,10 @@ static struct kobj_attribute pc_attr_enabled = __ATTR(enabled, 0644,
 static struct kobj_attribute pc_attr_profile = __ATTR(profile, 0644,
 			profile_show, profile_store);
 static struct kobj_attribute pc_attr_available = __ATTR_RO(available_profiles);
+static struct kobj_attribute pc_attr_hw_profile = __ATTR_RO(hw_profile);
+static struct kobj_attribute pc_attr_gpu_oc_max = __ATTR(gpu_oc_max_khz, 0644,
+			gpu_oc_max_khz_show, gpu_oc_max_khz_store);
+static struct kobj_attribute pc_attr_gpu_oc_fb = __ATTR_RO(gpu_oc_fallback);
 static struct kobj_attribute pc_attr_bypass_chg = __ATTR(bypass_charging, 0644,
 			bypass_charging_show, bypass_charging_store);
 static struct kobj_attribute pc_attr_screen_on = __ATTR_RO(screen_on);
@@ -900,6 +1016,9 @@ static struct attribute *pc_root_attrs[] = {
 	&pc_attr_enabled.attr,
 	&pc_attr_profile.attr,
 	&pc_attr_available.attr,
+	&pc_attr_hw_profile.attr,
+	&pc_attr_gpu_oc_max.attr,
+	&pc_attr_gpu_oc_fb.attr,
 	&pc_attr_bypass_chg.attr,
 	&pc_attr_screen_on.attr,
 	&pc_attr_auto_game.attr,
@@ -933,12 +1052,146 @@ static struct notifier_block pc_pm_nb = {
 static bool pc_pm_nb_registered;
 #endif
 
-static int __init pulsecore_core_init(void)
+static bool __init pc_cmdline_boot_devices_has_ufs(const char *cmd)
+{
+	const char *p = strstr(cmd, "androidboot.boot_devices=");
+	const char *end;
+
+	if (!p)
+		return false;
+	p += strlen("androidboot.boot_devices=");
+	end = p + strcspn(p, " \t\r\n");
+	while (p + 3 <= end) {
+		if (p[0] == 'u' && p[1] == 'f' && p[2] == 's')
+			return true;
+		p++;
+	}
+	return false;
+}
+
+static enum pc_device_id __init pc_match_device_str(const char *s)
+{
+	if (!s || !s[0])
+		return PC_DEV_UNKNOWN;
+	/* Check X6528B before X6528 since X6528 is a prefix of X6528B. */
+	if (strstr(s, "X6528B") || strstr(s, "x6528b"))
+		return PC_DEV_X6528B;
+	if (strstr(s, "X6528") || strstr(s, "x6528"))
+		return PC_DEV_X6528;
+	if (strstr(s, "X6525") || strstr(s, "x6525"))
+		return PC_DEV_X6525;
+	if (strstr(s, "lcd_icnl9916"))
+		return PC_DEV_M5A;
+	return PC_DEV_UNKNOWN;
+}
+
+static void __init pc_detect_hw_profile(void)
 {
 	unsigned long ram_mb = ((u64)pc_totalram_pages() << (PAGE_SHIFT - 10)) >> 10;
+	enum pc_storage_type storage = PC_STORAGE_EMMC;
+	enum pc_device_id dev = PC_DEV_UNKNOWN;
+	const char *cmd = saved_command_line;
+
+	pc_hw.ram_mb = ram_mb;
+	if (ram_mb <= 3328UL)
+		pc_hw.ram_tier = PC_RAM_3GB;
+	else if (ram_mb <= 5120UL)
+		pc_hw.ram_tier = PC_RAM_4GB;
+	else
+		pc_hw.ram_tier = PC_RAM_8GB;
+
+	if (cmd) {
+		if (strstr(cmd, "sprdboot.flash=ufs") ||
+		    strstr(cmd, "bootdevice=ufs") ||
+		    pc_cmdline_boot_devices_has_ufs(cmd))
+			storage = PC_STORAGE_UFS;
+
+		dev = pc_match_device_str(cmd);
+	}
+
+#ifdef CONFIG_OF
+	if (storage == PC_STORAGE_EMMC) {
+		struct device_node *np;
+
+		np = of_find_node_by_path("/soc/ap-ahb/ufs");
+		if (!np)
+			np = of_find_compatible_node(NULL, NULL,
+						     "sprd,qogirl6-ufs");
+		if (!np)
+			np = of_find_compatible_node(NULL, NULL,
+						     "jedec,ufs-2.0");
+		if (np) {
+			if (of_device_is_available(np))
+				storage = PC_STORAGE_UFS;
+			of_node_put(np);
+		}
+	}
+
+	if (dev == PC_DEV_UNKNOWN) {
+		struct device_node *root = of_find_node_by_path("/");
+
+		if (root) {
+			const char *sc_id = NULL, *model = NULL;
+
+			if (!of_property_read_string(root, "sprd,sc-id", &sc_id))
+				dev = pc_match_device_str(sc_id);
+			if (dev == PC_DEV_UNKNOWN &&
+			    !of_property_read_string(root, "model", &model))
+				dev = pc_match_device_str(model);
+			if (dev == PC_DEV_UNKNOWN) {
+				struct property *prop;
+				const char *compat;
+
+				of_property_for_each_string(root, "compatible",
+							    prop, compat) {
+					dev = pc_match_device_str(compat);
+					if (dev != PC_DEV_UNKNOWN)
+						break;
+				}
+			}
+			of_node_put(root);
+		}
+	}
+
+	if (dev == PC_DEV_UNKNOWN) {
+		struct device_node *fp_np =
+			of_find_compatible_node(NULL, NULL,
+						"chipone,fingerprint");
+
+		if (fp_np) {
+			dev = PC_DEV_M5A;
+			of_node_put(fp_np);
+		}
+	}
+#endif
+
+	/*
+	 * Fall back to ums9230_1h10 -> M5A ONLY after X6525/X6528/X6528B have
+	 * been checked, because X6528/X6528B overlays also inherit 1H10 model.
+	 */
+	if (dev == PC_DEV_UNKNOWN && cmd && strstr(cmd, "ums9230_1h10"))
+		dev = PC_DEV_M5A;
+
+	pc_hw.storage = storage;
+	pc_hw.device = dev;
+	switch (dev) {
+	case PC_DEV_X6525:
+	case PC_DEV_X6528:
+	case PC_DEV_X6528B:
+		pc_hw.panel_refresh_hz = 90;
+		break;
+	case PC_DEV_M5A:
+	default:
+		pc_hw.panel_refresh_hz = 60;
+		break;
+	}
+}
+
+static int __init pulsecore_core_init(void)
+{
 	int ret;
 
-	pc_low_ram_flag = (ram_mb <= 3200UL);
+	pc_detect_hw_profile();
 
 	pc_root_kobj = kobject_create_and_add(PC_ROOT_NAME, kernel_kobj);
 	if (!pc_root_kobj)
@@ -986,9 +1239,11 @@ static int __init pulsecore_core_init(void)
 	smp_wmb();
 	atomic_set(&pc_state_enabled, 1);
 
-	pr_info("PulseCore %s loaded (7 subsystems + PulseGov/PulseGPU), profile=%s ram_mb=%lu low_ram=%d\n",
+	pr_info("PulseCore %s loaded (7 subsystems + PulseGov/PulseGPU), profile=%s ram_mb=%lu ram_tier=%s storage=%s device=%s panel_hz=%u\n",
 		PULSECORE_VERSION, pulsecore_profile_name(pulsecore_profile()),
-		ram_mb, pc_low_ram_flag ? 1 : 0);
+		pc_hw.ram_mb, pc_ram_tier_name(pc_hw.ram_tier),
+		pc_is_ufs() ? "UFS" : "eMMC",
+		pc_device_name(pc_hw.device), pc_hw.panel_refresh_hz);
 	return 0;
 
 err_pg:

@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0 */
 /*
- * PulseCore (v1.5.0) - internal shared types, profile table, telemetry, and
- * subsystem lifecycle. Internal to drivers/pulsecore/.
+ * PulseCore (v2.0.0) - internal shared types, runtime hardware profile,
+ * profile table, telemetry, and subsystem lifecycle. Internal to drivers/pulsecore/.
  */
 #ifndef _PULSECORE_INTERNAL_H
 #define _PULSECORE_INTERNAL_H
@@ -28,6 +28,35 @@ static inline unsigned long pc_totalram_pages(void)
 #define PC_FP_ONE		1024U
 #define pc_mul1024_u64(v, p)	(((u64)(v) * (u64)(p)) >> 10)
 #define MP_FG_CHAIN_MAX		4
+
+enum pc_ram_tier {
+	PC_RAM_3GB = 0,
+	PC_RAM_4GB,
+	PC_RAM_8GB,
+	PC_RAM_TIER_MAX,
+};
+
+enum pc_storage_type {
+	PC_STORAGE_EMMC = 0,
+	PC_STORAGE_UFS,
+};
+
+enum pc_device_id {
+	PC_DEV_UNKNOWN = 0,
+	PC_DEV_X6525,
+	PC_DEV_X6528,
+	PC_DEV_X6528B,
+	PC_DEV_M5A,
+	PC_DEV_MAX,
+};
+
+struct pc_hw_profile {
+	unsigned long ram_mb;
+	enum pc_ram_tier ram_tier;
+	enum pc_storage_type storage;
+	enum pc_device_id device;
+	unsigned int panel_refresh_hz;
+};
 
 struct pc_profile_data {
 	/* ThermFlow */
@@ -82,6 +111,13 @@ extern struct pc_subsys_node pc_subsystems[PC_SUBSYS_MAX];
 extern struct kobject *pc_root_kobj;
 
 bool pc_running(void);
+const struct pc_hw_profile *pc_hw_profile(void);
+enum pc_ram_tier pc_ram_tier(void);
+bool pc_is_ufs(void);
+enum pc_device_id pc_device_id(void);
+unsigned int pc_panel_hz(void);
+const char *pc_ram_tier_name(enum pc_ram_tier tier);
+const char *pc_device_name(enum pc_device_id dev);
 bool pc_is_low_ram(void);
 void pc_static_kobj_release(struct kobject *kobj);
 void pulsecore_hw_bypass_sync(bool enable);
@@ -91,27 +127,23 @@ int __init thermflow_init(void);
 void thermflow_exit(void);
 int tf_telemetry_snprint(char *buf, size_t size);
 void pulsecore_thermflow_set_external_bypass(bool enable);
-int pulsecore_thermflow_gpu_temp_mc(void);
 void pulsecore_thermflow_on_screen_state(bool on);
 #else
 static inline int __init thermflow_init(void) { return 0; }
 static inline void thermflow_exit(void) { }
 static inline int tf_telemetry_snprint(char *buf, size_t size) { return 0; }
 static inline void pulsecore_thermflow_set_external_bypass(bool enable) { }
-static inline int pulsecore_thermflow_gpu_temp_mc(void) { return 0; }
 static inline void pulsecore_thermflow_on_screen_state(bool on) { }
 #endif
 
 #ifdef CONFIG_PULSECORE_MEMPULSE
 int __init mempulse_init(void);
 void mempulse_exit(void);
-bool mp_task_in_fg_chain(const char *comm);
 bool mp_task_group_in_fg_chain(struct task_struct *task);
 int mp_telemetry_snprint(char *buf, size_t size);
 #else
 static inline int __init mempulse_init(void) { return 0; }
 static inline void mempulse_exit(void) { }
-static inline bool mp_task_in_fg_chain(const char *comm) { return false; }
 static inline bool mp_task_group_in_fg_chain(struct task_struct *task)
 {
 	return false;
@@ -154,20 +186,27 @@ static inline int io_telemetry_snprint(char *buf, size_t size) { return 0; }
 #ifdef CONFIG_PULSECORE_BINDERPULSE
 int __init binderpulse_init(void);
 void binderpulse_exit(void);
+unsigned int bp_cass_uclamp_min_for_task(struct task_struct *task);
 int bp_telemetry_snprint(char *buf, size_t size);
 #else
 static inline int __init binderpulse_init(void) { return 0; }
 static inline void binderpulse_exit(void) { }
+static inline unsigned int bp_cass_uclamp_min_for_task(struct task_struct *task)
+{
+	return 0;
+}
 static inline int bp_telemetry_snprint(char *buf, size_t size) { return 0; }
 #endif
 
 #ifdef CONFIG_PULSECORE_PULSEGUARD
 int __init pulseguard_init(void);
 void pulseguard_exit(void);
+bool pg_oom_active(void);
 int pg_telemetry_snprint(char *buf, size_t size);
 #else
 static inline int __init pulseguard_init(void) { return 0; }
 static inline void pulseguard_exit(void) { }
+static inline bool pg_oom_active(void) { return false; }
 static inline int pg_telemetry_snprint(char *buf, size_t size) { return 0; }
 #endif
 

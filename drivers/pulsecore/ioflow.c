@@ -1,8 +1,9 @@
 /* SPDX-License-Identifier: GPL-2.0 */
 /*
- * IOFlow (v0.8.0): foreground-aware readahead accelerator (with MultiTask
- * fg_chain warmth) + schedutil iowait_boost thermal/workload gating +
- * WriteFlow eMMC-friendly background dirty-writeback pacing.
+ * IOFlow (v2.0.0): storage-aware (eMMC vs UFS) × RAM-tier (3/4/8 GB)
+ * foreground readahead accelerator (with MultiTask TGID fg_chain warmth) +
+ * schedutil/PulseGov iowait_boost thermal/workload gating + WriteFlow
+ * storage-aware background dirty-writeback pacing.
  *
  * 1. Hooks mm/readahead.c:ondemand_readahead() with a purely read-only window
  *    size hint (zero filesystem writeback/barrier/metadata modifications):
@@ -48,15 +49,75 @@ static DEFINE_PER_CPU(unsigned long, io_stat_iowait_capped);
 static DEFINE_PER_CPU(unsigned long, io_stat_wb_fg_lifted);
 static DEFINE_PER_CPU(unsigned long, io_stat_wb_bg_paced);
 
+static inline unsigned long io_fg_cap_pages(void)
+{
+	enum pc_ram_tier tier = pc_ram_tier();
+
+	if (pc_is_ufs()) {
+		switch (tier) {
+		case PC_RAM_3GB:
+			return 96UL;	/* 384 KiB */
+		case PC_RAM_4GB:
+			return 112UL;	/* 448 KiB */
+		case PC_RAM_8GB:
+		default:
+			return 128UL;	/* 512 KiB */
+		}
+	}
+
+	/* eMMC: tighter FG burst to avoid saturating half-duplex command queue. */
+	switch (tier) {
+	case PC_RAM_3GB:
+		return 48UL;		/* 192 KiB */
+	case PC_RAM_4GB:
+	case PC_RAM_8GB:
+	default:
+		return 64UL;		/* 256 KiB */
+	}
+}
+
+static inline unsigned long io_bg_cap_pages(void)
+{
+	enum pc_ram_tier tier = pc_ram_tier();
+
+	if (pc_is_ufs()) {
+		switch (tier) {
+		case PC_RAM_3GB:
+			return 16UL;	/* 64 KiB */
+		case PC_RAM_4GB:
+			return 20UL;	/* 80 KiB */
+		case PC_RAM_8GB:
+		default:
+			return 24UL;	/* 96 KiB */
+		}
+	}
+
+	switch (tier) {
+	case PC_RAM_3GB:
+		return 8UL;		/* 32 KiB */
+	case PC_RAM_4GB:
+		return 12UL;		/* 48 KiB */
+	case PC_RAM_8GB:
+	default:
+		return 16UL;		/* 64 KiB */
+	}
+}
+
+static inline int io_backoff_thresh(void)
+{
+	return pc_is_ufs() ? 256 : 160;
+}
+
 static void io_apply_profile(const struct pc_profile_data *cfg)
 {
 	WRITE_ONCE(fg_ra_boost_pct, clamp(cfg->io_fg_ra_boost_pct, 100U, 250U));
 	WRITE_ONCE(bg_ra_cap_pct, clamp(cfg->io_bg_ra_cap_pct, 25U, 100U));
-	WRITE_ONCE(max_ra_pages, (cfg->io_fg_ra_boost_pct >= 200U) ? 256U : 128U);
+	WRITE_ONCE(max_ra_pages, (unsigned int)io_fg_cap_pages());
 }
 
 /*
  * Compute adjusted max_pages for ondemand_readahead().
+ * Differentiates eMMC vs UFS × 3/4/8 GB caps and IO-pressure congestion backoff.
  * Always returns a sane value in [min(max_pages, 4) .. min(io_pages, max_ra_pages)].
  * Lock-free, safe in preemptible context.
  */
@@ -66,8 +127,9 @@ unsigned long pulsecore_ioflow_adjust_ra(struct task_struct *task,
 {
 	bool is_fg = false;
 	bool is_bg = false;
-	bool low_ram, launch;
-	int io_pres;
+	bool is_ufs, launch;
+	enum pc_ram_tier tier;
+	int io_pres, io_backoff;
 
 	if (!pc_running() || !atomic_read(&io_enabled) || !task ||
 	    max_pages < IO_RA_FLOOR_PAGES)
@@ -92,28 +154,27 @@ unsigned long pulsecore_ioflow_adjust_ra(struct task_struct *task,
 			is_bg = true;
 	}
 
-	low_ram = pc_is_low_ram();
+	is_ufs = pc_is_ufs();
+	tier = pc_ram_tier();
 	launch = pulsecore_framepulse_launch_active();
 	io_pres = pulsecore_memsched_io_pressure();
+	io_backoff = io_backoff_thresh();
 
 	if (is_fg && !pulsecore_guard_is_degraded() &&
-	    io_pres < ((low_ram && launch) ? 384 : 256) &&
+	    io_pres < (launch ? (io_backoff + 96) : io_backoff) &&
 	    pulsecore_memsched_pressure() < 384 &&
 	    (pulsecore_framepulse_boost_active() ||
 	     pulsecore_binderpulse_is_boosted(task) ||
 	     pulsecore_is_audio_thread(task) ||
 	     pulsecore_profile() == PC_PROFILE_GAMING ||
-	     pulsecore_profile() == PC_PROFILE_ULTRA)) {
+	     pulsecore_profile() == PC_PROFILE_PERFORMANCE)) {
 		unsigned int pct = READ_ONCE(fg_ra_boost_pct);
-		unsigned long ceil = READ_ONCE(max_ra_pages);
+		unsigned long ceil = min_t(unsigned long,
+					   READ_ONCE(max_ra_pages),
+					   io_fg_cap_pages());
 
-		if (low_ram) {
-			unsigned long low_cap = (launch && io_pres < 384) ?
-						64UL : 32UL;
-
-			if (ceil > low_cap)
-				ceil = low_cap;
-		}
+		if (!is_ufs && tier == PC_RAM_3GB && !launch && ceil > 32UL)
+			ceil = 32UL;
 
 		if (io_pages && io_pages < ceil)
 			ceil = io_pages;
@@ -133,7 +194,10 @@ unsigned long pulsecore_ioflow_adjust_ra(struct task_struct *task,
 		return max_pages;
 	}
 
-	if (is_fg && low_ram && io_pres >= 384 && max_pages > 8UL) {
+	/* Early congestion backoff on eMMC when IO pressure is elevated. */
+	if (is_fg && !is_ufs &&
+	    io_pres >= ((tier == PC_RAM_3GB) ? 256 : 320) &&
+	    max_pages > 8UL) {
 		unsigned long trimmed = max_pages >> 1;
 
 		if (trimmed < 8UL)
@@ -144,18 +208,20 @@ unsigned long pulsecore_ioflow_adjust_ra(struct task_struct *task,
 
 	if (is_bg && (pulsecore_framepulse_boost_active() ||
 		      pulsecore_memsched_pressure() >= 256 ||
-		      io_pres >= 192)) {
+		      io_pres >= io_backoff)) {
 		unsigned int pct = READ_ONCE(bg_ra_cap_pct);
+		unsigned long bg_cap = io_bg_cap_pages();
+		unsigned long trimmed = max_pages;
 
-		if (pct < 100) {
-			unsigned long trimmed = (max_pages * pct) / 100UL;
-
-			if (trimmed < IO_RA_FLOOR_PAGES)
-				trimmed = IO_RA_FLOOR_PAGES;
-			if (trimmed < max_pages) {
-				this_cpu_inc(io_stat_bg_trimmed);
-				return trimmed;
-			}
+		if (pct < 100)
+			trimmed = (max_pages * pct) / 100UL;
+		if (trimmed > bg_cap)
+			trimmed = bg_cap;
+		if (trimmed < IO_RA_FLOOR_PAGES)
+			trimmed = IO_RA_FLOOR_PAGES;
+		if (trimmed < max_pages) {
+			this_cpu_inc(io_stat_bg_trimmed);
+			return trimmed;
 		}
 	}
 
@@ -277,8 +343,9 @@ void pulsecore_ioflow_adjust_dirty_limits(struct task_struct *task,
 	if (is_bg && !pulsecore_guard_is_degraded() &&
 	    (pulsecore_framepulse_boost_active() ||
 	     pulsecore_memsched_pressure() >= 128 ||
-	     pulsecore_memsched_io_pressure() >= 192)) {
-		if (pc_is_low_ram() || pulsecore_memsched_io_pressure() >= 192) {
+	     pulsecore_memsched_io_pressure() >= io_backoff_thresh())) {
+		if (!pc_is_ufs() || pc_ram_tier() == PC_RAM_3GB ||
+		    pulsecore_memsched_io_pressure() >= io_backoff_thresh()) {
 			*thresh = t - (t >> 2) - (t >> 3);
 			*bg_thresh = bg - (bg >> 2) - (bg >> 3);
 		} else {
@@ -364,7 +431,12 @@ static ssize_t stats_show(struct kobject *k, struct kobj_attribute *a,
 	}
 
 	return scnprintf(buf, PAGE_SIZE,
-			 "fg_boost_pct=%u bg_cap_pct=%u max_ra_pages=%u iowait_gate=%u writeflow=%u fg_boosted=%lu bg_trimmed=%lu iowait_capped=%lu wb_fg=%lu wb_bg=%lu\n",
+			 "storage=%s ram_tier=%s fg_cap_kb=%lu bg_cap_kb=%lu io_backoff=%d fg_boost_pct=%u bg_cap_pct=%u max_ra_pages=%u iowait_gate=%u writeflow=%u fg_boosted=%lu bg_trimmed=%lu iowait_capped=%lu wb_fg=%lu wb_bg=%lu\n",
+			 pc_is_ufs() ? "UFS" : "eMMC",
+			 pc_ram_tier_name(pc_ram_tier()),
+			 io_fg_cap_pages() << (PAGE_SHIFT - 10),
+			 io_bg_cap_pages() << (PAGE_SHIFT - 10),
+			 io_backoff_thresh(),
 			 READ_ONCE(fg_ra_boost_pct),
 			 READ_ONCE(bg_ra_cap_pct),
 			 READ_ONCE(max_ra_pages),

@@ -1,11 +1,10 @@
 /* SPDX-License-Identifier: GPL-2.0 */
 /*
- * MemPulse (v0.8.0): MGLRU working-set TTL (with PulseLink touch-scroll boost),
- * swappiness bias (wired to both MGLRU and classic LRU), ZRAM compression
- * preference, post-badness foreground-chain OOM protection, CompactGuard
- * (interaction- and thermal-gated proactive compaction), SwapFlow (task-aware
- * ZRAM swap-in readahead for fast app switching), and SlabShield (multitasking
- * VFS dentry/inode cache preservation).
+ * MemPulse (v2.0.0): RAM-tiered MGLRU working-set touch reclaim shield,
+ * 3/4/8 GB swappiness bias (wired to both MGLRU and classic LRU), 100%
+ * lock-free TGID foreground-chain OOM protection, CompactGuard (interaction-
+ * and thermal-gated proactive compaction), SwapFlow (task-aware ZRAM swap-in
+ * readahead), and SlabShield (multitasking VFS dentry/inode cache preservation).
  */
 #define pr_fmt(fmt) "mempulse: " fmt
 
@@ -24,37 +23,24 @@
 /* MGLRU doc: default 0 lets Android lmkd manage pressure; > 3000 ms risks OOMs. */
 #define MP_MGLRU_TTL_MAX_MS	5000U
 #define MP_TOUCH_TTL_CAP_MS	3000U
-#define MP_FG_COMM_LEN		TASK_COMM_LEN
+#define MP_FG_CHAIN_MASK	(MP_FG_CHAIN_MAX - 1U)
 #define MP_SWAP_CLUSTER_MAX	4U	/* max 16 pages = 64 KiB swap-in */
 #define MP_ANDROID_APP_UID_MIN	10000U	/* AID_APP_START: exclude root/shell tools */
 
 static atomic_t mp_enabled		= ATOMIC_INIT(1);
 static int swappiness_bias;
 static unsigned int mglru_min_ttl_ms;
-static unsigned int touch_ttl_boost_ms;
-static unsigned int fg_chain_depth	= 3;
+static unsigned int touch_ttl_boost_ms	= 400;
+static unsigned int fg_chain_depth	= 2;
 static unsigned int compact_gate	= 1;
 static unsigned int swapflow_enabled	= 1;
 static unsigned int fg_swap_cluster	= 2;	/* 4 pages = 16 KiB */
 static unsigned int slabshield_enabled	= 1;
 
-/* Deduplicated foreground-chain ring buffer (lock-free cmpxchg guard). */
-static atomic_t fg_chain_busy		= ATOMIC_INIT(0);
-static atomic_t fg_last_hash		= ATOMIC_INIT(0);
-static char fg_chain[MP_FG_CHAIN_MAX][MP_FG_COMM_LEN];
-static unsigned int fg_chain_pos;
-
-static inline u32 mp_comm_hash(const char *s)
-{
-	u32 h = 2166136261U;
-	int i;
-
-	for (i = 0; i < MP_FG_COMM_LEN - 1 && s[i]; i++) {
-		h ^= (u8)s[i];
-		h *= 16777619U;
-	}
-	return h ? h : 1U;
-}
+/* 100% lock-free deduplicated foreground-chain TGID ring buffer (4 entries). */
+static pid_t fg_tgid_ring[MP_FG_CHAIN_MAX];
+static atomic_t fg_ring_pos		= ATOMIC_INIT(0);
+static atomic_t fg_last_tgid		= ATOMIC_INIT(0);
 
 static DEFINE_PER_CPU(unsigned long, mp_oom_protections);
 static DEFINE_PER_CPU(unsigned long, mp_compact_deferred);
@@ -63,95 +49,125 @@ static DEFINE_PER_CPU(unsigned long, mp_swap_bg_clamped);
 static DEFINE_PER_CPU(unsigned long, mp_slab_shielded);
 static DEFINE_PER_CPU(unsigned long, mp_fg_switches);
 
-static inline unsigned long mp_total_ram_mb(void)
+static inline unsigned int mp_tier_touch_ttl_ms(void)
 {
-	return (unsigned long)(((u64)pc_totalram_pages() << (PAGE_SHIFT - 10)) >> 10);
+	switch (pc_ram_tier()) {
+	case PC_RAM_3GB:
+		return 250U;
+	case PC_RAM_4GB:
+		return 400U;
+	case PC_RAM_8GB:
+	default:
+		return 800U;
+	}
+}
+
+static inline unsigned int mp_tier_chain_cap(void)
+{
+	switch (pc_ram_tier()) {
+	case PC_RAM_3GB:
+		return 1U;
+	case PC_RAM_4GB:
+		return 2U;
+	case PC_RAM_8GB:
+	default:
+		return MP_FG_CHAIN_MAX;
+	}
+}
+
+static inline unsigned int mp_tier_swap_cluster_cap(void)
+{
+	switch (pc_ram_tier()) {
+	case PC_RAM_3GB:
+		return 1U;
+	case PC_RAM_4GB:
+		return 2U;
+	case PC_RAM_8GB:
+	default:
+		return MP_SWAP_CLUSTER_MAX;
+	}
+}
+
+static inline int mp_tier_swappiness_offset(void)
+{
+	switch (pc_ram_tier()) {
+	case PC_RAM_3GB:
+		return 10;
+	case PC_RAM_4GB:
+		return 0;
+	case PC_RAM_8GB:
+	default:
+		return -15;
+	}
 }
 
 static void mp_apply_profile(const struct pc_profile_data *cfg)
 {
-	unsigned int chain_cap = pc_is_low_ram() ? 1U : MP_FG_CHAIN_MAX;
+	unsigned int chain_cap = mp_tier_chain_cap();
+	unsigned int swap_cap = mp_tier_swap_cluster_cap();
+	int bias = clamp(cfg->mp_swappiness_bias + mp_tier_swappiness_offset(),
+			 -100, 100);
 
-	WRITE_ONCE(swappiness_bias, cfg->mp_swappiness_bias);
+	WRITE_ONCE(swappiness_bias, bias);
 	WRITE_ONCE(mglru_min_ttl_ms, cfg->mp_mglru_min_ttl_ms);
-	WRITE_ONCE(touch_ttl_boost_ms, cfg->mp_touch_ttl_boost_ms);
+	WRITE_ONCE(touch_ttl_boost_ms,
+		   cfg->mp_touch_ttl_boost_ms ? mp_tier_touch_ttl_ms() : 0U);
 	WRITE_ONCE(fg_chain_depth,
 		   min_t(unsigned int, cfg->mp_fg_chain_depth, chain_cap));
 	WRITE_ONCE(fg_swap_cluster,
-		   min_t(unsigned int, cfg->mp_fg_swap_cluster,
-			 pc_is_low_ram() ? 1U : MP_SWAP_CLUSTER_MAX));
+		   min_t(unsigned int, cfg->mp_fg_swap_cluster, swap_cap));
 }
 
-bool mp_task_in_fg_chain(const char *comm)
+bool mp_task_group_in_fg_chain(struct task_struct *task)
 {
 	unsigned int depth = READ_ONCE(fg_chain_depth);
 	unsigned int pos, i;
-	bool found = false;
+	pid_t tgid;
 
-	if (!comm || !comm[0] || !depth)
+	if (!task || !depth)
+		return false;
+
+	tgid = task->tgid;
+	if (tgid <= 0)
 		return false;
 
 	if (depth > MP_FG_CHAIN_MAX)
 		depth = MP_FG_CHAIN_MAX;
 
-	if (atomic_cmpxchg_acquire(&fg_chain_busy, 0, 1) != 0)
-		return false;
-
-	pos = READ_ONCE(fg_chain_pos);
+	pos = (unsigned int)atomic_read(&fg_ring_pos);
+	smp_rmb();
 	for (i = 0; i < depth; i++) {
-		unsigned int idx = (pos + MP_FG_CHAIN_MAX - 1 - i) %
-				   MP_FG_CHAIN_MAX;
+		unsigned int idx = (pos - 1U - i) & MP_FG_CHAIN_MASK;
 
-		if (fg_chain[idx][0] &&
-		    !strncmp(fg_chain[idx], comm, MP_FG_COMM_LEN - 1)) {
-			found = true;
-			break;
-		}
+		if (READ_ONCE(fg_tgid_ring[idx]) == tgid)
+			return true;
 	}
-	atomic_set_release(&fg_chain_busy, 0);
-	return found;
-}
-
-static inline bool mp_copy_task_group_comm(struct task_struct *task,
-					   char buf[MP_FG_COMM_LEN])
-{
-	struct task_struct *leader;
-
-	if (!task)
-		return false;
-
-	rcu_read_lock();
-	leader = READ_ONCE(task->group_leader);
-	strlcpy(buf, leader ? leader->comm : task->comm, MP_FG_COMM_LEN);
-	rcu_read_unlock();
-	return buf[0] != '\0';
-}
-
-bool mp_task_group_in_fg_chain(struct task_struct *task)
-{
-	char comm[MP_FG_COMM_LEN];
-
-	if (!mp_copy_task_group_comm(task, comm))
-		return false;
-	return mp_task_in_fg_chain(comm);
+	return false;
 }
 
 /*
- * Record a foreground Android app's group-leader comm into the deduplicated
- * fg_chain. Filters out UID < 10000 shell/system helpers so cat/bash/sh never
- * evict real foreground apps. Completely lock-free (safe inside rq->lock).
+ * Record a foreground Android app's TGID into the 100% lock-free deduplicated
+ * fg_tgid_ring. Filters out UID < 10000 shell/system helpers so cat/bash/sh
+ * never evict real foreground apps, and eliminates 15-char comm collisions.
+ * Completely lock-free (safe inside rq->lock).
  */
 void pulsecore_mempulse_note_fg_task(struct task_struct *task)
 {
-	char comm[MP_FG_COMM_LEN];
-	unsigned int pos;
+	unsigned int idx, i;
+	pid_t tgid;
 	uid_t uid;
-	u32 h;
-	int i;
 
 	if (!pc_running() || !atomic_read(&mp_enabled) || !task)
 		return;
 	if (!READ_ONCE(fg_chain_depth))
+		return;
+
+	tgid = task->tgid;
+	if (tgid <= 0)
+		return;
+
+	/* Zero-contention fast path for repeated ticks from the active app. */
+	if ((pid_t)atomic_read(&fg_last_tgid) == tgid)
 		return;
 
 	rcu_read_lock();
@@ -160,42 +176,28 @@ void pulsecore_mempulse_note_fg_task(struct task_struct *task)
 	if (uid < MP_ANDROID_APP_UID_MIN)
 		return;
 
-	if (!mp_copy_task_group_comm(task, comm))
-		return;
-
-	/* Race-free fast-path hash filter (no unlocked string read of fg_chain). */
-	h = mp_comm_hash(comm);
-	if ((u32)atomic_read(&fg_last_hash) == h)
-		return;
-
-	if (atomic_cmpxchg_acquire(&fg_chain_busy, 0, 1) != 0)
-		return;
-
-	/* Deduplicate across the active chain. */
+	/* Lock-free deduplication across the 4-entry TGID ring. */
 	for (i = 0; i < MP_FG_CHAIN_MAX; i++) {
-		if (fg_chain[i][0] &&
-		    !strncmp(fg_chain[i], comm, MP_FG_COMM_LEN - 1)) {
-			atomic_set(&fg_last_hash, (int)h);
-			goto out_release;
+		if (READ_ONCE(fg_tgid_ring[i]) == tgid) {
+			atomic_set(&fg_last_tgid, tgid);
+			return;
 		}
 	}
 
-	pos = READ_ONCE(fg_chain_pos);
-	strlcpy(fg_chain[pos], comm, MP_FG_COMM_LEN);
+	idx = ((unsigned int)atomic_inc_return(&fg_ring_pos) - 1U) &
+	      MP_FG_CHAIN_MASK;
+	WRITE_ONCE(fg_tgid_ring[idx], tgid);
 	smp_wmb();
-	WRITE_ONCE(fg_chain_pos, (pos + 1) % MP_FG_CHAIN_MAX);
-	atomic_set(&fg_last_hash, (int)h);
+	atomic_set(&fg_last_tgid, tgid);
 	this_cpu_inc(mp_fg_switches);
-
-out_release:
-	atomic_set_release(&fg_chain_busy, 0);
 }
 EXPORT_SYMBOL_GPL(pulsecore_mempulse_note_fg_task);
 
 /*
  * Wired into MGLRU lru_gen_age_node() in mm/vmscan.c.
- * PulseLink: temporarily boosts working-set TTL while FramePulse touch/scroll
- * window is active (capped <= MP_TOUCH_TTL_CAP_MS) to prevent mid-scroll jank.
+ * PulseLink: RAM-tiered touch reclaim shield (250 ms 3GB / 400 ms 4GB /
+ * 800 ms 8GB) during active touch/scroll, immediately auto-dropping to 0 ms
+ * whenever memory pressure >= 256, PulseGuard is degraded, or OOM is active.
  */
 unsigned int pulsecore_mempulse_mglru_ttl_ms(unsigned int fallback_ms)
 {
@@ -204,11 +206,25 @@ unsigned int pulsecore_mempulse_mglru_ttl_ms(unsigned int fallback_ms)
 	if (!pc_running() || !atomic_read(&mp_enabled))
 		return fallback_ms;
 
-	/* Drop working-set TTL immediately under real memory pressure to prevent stalls. */
-	if (pulsecore_memsched_pressure() >= 512 || pulsecore_guard_is_degraded())
+	/* Drop working-set TTL immediately under pressure or active OOM. */
+	if (pulsecore_memsched_pressure() >= 256 ||
+	    pulsecore_guard_is_degraded() ||
+	    pg_oom_active())
 		return 0;
 
-	cap = pc_is_low_ram() ? 500U : MP_TOUCH_TTL_CAP_MS;
+	switch (pc_ram_tier()) {
+	case PC_RAM_3GB:
+		cap = 500U;
+		break;
+	case PC_RAM_4GB:
+		cap = 1000U;
+		break;
+	case PC_RAM_8GB:
+	default:
+		cap = MP_TOUCH_TTL_CAP_MS;
+		break;
+	}
+
 	cfg_ttl = READ_ONCE(mglru_min_ttl_ms);
 	ttl = min(cfg_ttl ? cfg_ttl : fallback_ms, cap);
 	if (pulsecore_framepulse_boost_active()) {
@@ -223,15 +239,15 @@ EXPORT_SYMBOL_GPL(pulsecore_mempulse_mglru_ttl_ms);
 
 /*
  * Wired into both MGLRU get_swappiness() and classic get_scan_count().
- * I/O-aware ZRAM swappiness (v1.4.0):
- * - On <=3.2GB RAM (eMMC/low-RAM), keep swappiness >= 100 and bias upward
- *   (+20..+40, cap 160) when PSI_IO rises so cold anon swaps to fast in-RAM
- *   lz4kd ZRAM instead of evicting APK/DEX/SO code cache onto slow eMMC.
- * - On 4GB/8GB+, preserve foreground direct-reclaim fast-path (-20) when storage
- *   I/O is calm, and shift +15 toward lz4kd ZRAM during heavy storage stalls.
+ * I/O-aware 3-tier ZRAM swappiness (v2.0.0):
+ * - 3GB: keep swappiness >= 110 and bias upward when PSI_IO rises so cold
+ *   anon swaps to in-RAM lz4kd ZRAM instead of evicting APK/DEX/SO code cache.
+ * - 4GB: floor >= 60, gentle foreground direct-reclaim reduction when calm.
+ * - 8GB: lower default bias (-15), generous file-cache retention.
  */
 int pulsecore_mempulse_effective_swappiness(int base)
 {
+	enum pc_ram_tier tier = pc_ram_tier();
 	int sw, io_pres;
 
 	if (!pc_running() || !atomic_read(&mp_enabled))
@@ -240,7 +256,7 @@ int pulsecore_mempulse_effective_swappiness(int base)
 	sw = base + READ_ONCE(swappiness_bias);
 	io_pres = pulsecore_memsched_io_pressure();
 
-	if (pc_is_low_ram()) {
+	if (tier == PC_RAM_3GB) {
 		if (sw < 110)
 			sw = 110;
 		if (io_pres >= 384)
@@ -256,8 +272,7 @@ int pulsecore_mempulse_effective_swappiness(int base)
 		   READ_ONCE(current->signal->oom_score_adj) <= 200) {
 		sw = max(sw - 20, 20);
 	}
-	/* Keep 4 GB devices >= 60 so cold anon swaps to lz4kd ZRAM over eMMC code eviction. */
-	if (mp_total_ram_mb() < 6144UL && sw < 60)
+	if (tier == PC_RAM_4GB && sw < 60)
 		sw = 60;
 	return clamp(sw, 0, 200);
 }
@@ -418,7 +433,7 @@ unsigned long long pulsecore_mempulse_scale_slab_scan(unsigned long long delta,
 				pulsecore_memsched_io_pressure() >= 192))
 		return delta;
 
-	if (mp_total_ram_mb() < 6144UL) {
+	if (pc_ram_tier() != PC_RAM_8GB) {
 		if (pulsecore_framepulse_boost_active() ||
 		    pulsecore_game_is_active()) {
 			this_cpu_inc(mp_slab_shielded);
@@ -525,21 +540,18 @@ MP_UINT_RW(slabshield_enabled, slabshield_enabled, 1)
 static ssize_t fg_chain_show(struct kobject *k, struct kobj_attribute *a,
 			     char *buf)
 {
-	unsigned int pos;
+	unsigned int pos = (unsigned int)atomic_read(&fg_ring_pos);
 	ssize_t len = 0;
-	int i;
+	unsigned int i;
 
-	if (atomic_cmpxchg_acquire(&fg_chain_busy, 0, 1) == 0) {
-		pos = READ_ONCE(fg_chain_pos);
-		for (i = 0; i < MP_FG_CHAIN_MAX; i++) {
-			unsigned int idx = (pos + MP_FG_CHAIN_MAX - 1 - i) %
-					   MP_FG_CHAIN_MAX;
-			if (fg_chain[idx][0])
-				len += scnprintf(buf + len, PAGE_SIZE - len,
-						 "%s%s", len ? " " : "",
-						 fg_chain[idx]);
-		}
-		atomic_set_release(&fg_chain_busy, 0);
+	smp_rmb();
+	for (i = 0; i < MP_FG_CHAIN_MAX; i++) {
+		unsigned int idx = (pos - 1U - i) & MP_FG_CHAIN_MASK;
+		pid_t tgid = READ_ONCE(fg_tgid_ring[idx]);
+
+		if (tgid > 0)
+			len += scnprintf(buf + len, PAGE_SIZE - len,
+					 "%s%d", len ? " " : "", tgid);
 	}
 	len += scnprintf(buf + len, PAGE_SIZE - len, "\n");
 	return len;
@@ -549,7 +561,7 @@ static struct kobj_attribute mp_attr_fg_chain = __ATTR_RO(fg_chain);
 static ssize_t stats_show(struct kobject *k, struct kobj_attribute *a,
 			  char *buf)
 {
-	unsigned long ram_mb = ((u64)pc_totalram_pages() << (PAGE_SHIFT - 10)) >> 10;
+	const struct pc_hw_profile *hw = pc_hw_profile();
 	unsigned long oom_prot = 0, cdef = 0, sw_fg = 0, sw_bg = 0;
 	unsigned long slab = 0, switches = 0;
 	int cpu;
@@ -564,8 +576,9 @@ static ssize_t stats_show(struct kobject *k, struct kobj_attribute *a,
 	}
 
 	return scnprintf(buf, PAGE_SIZE,
-			 "ram_mb=%lu effective_swappiness=%d mglru_ttl_ms=%u touch_boost_ms=%u fg_chain_depth=%u fg_swap_cluster=%u oom_protections=%lu compact_deferred=%lu swap_fg=%lu swap_bg=%lu slab_shielded=%lu fg_switches=%lu\n",
-			 ram_mb,
+			 "ram_mb=%lu ram_tier=%s effective_swappiness=%d mglru_ttl_ms=%u touch_boost_ms=%u fg_chain_depth=%u fg_swap_cluster=%u oom_protections=%lu compact_deferred=%lu swap_fg=%lu swap_bg=%lu slab_shielded=%lu fg_switches=%lu\n",
+			 hw->ram_mb,
+			 pc_ram_tier_name(hw->ram_tier),
 			 pulsecore_mempulse_effective_swappiness(vm_swappiness),
 			 READ_ONCE(mglru_min_ttl_ms),
 			 READ_ONCE(touch_ttl_boost_ms),

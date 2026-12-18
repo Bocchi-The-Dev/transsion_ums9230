@@ -520,7 +520,7 @@ static int devfreq_pulsegpu_func(struct devfreq *df, unsigned long *freq)
 		      (pulsecore_framepulse_boost_active() ||
 		       pulsecore_framepulse_launch_active() ||
 		       ((pulsecore_profile() == PC_PROFILE_GAMING ||
-			 pulsecore_profile() == PC_PROFILE_ULTRA ||
+			 pulsecore_profile() == PC_PROFILE_PERFORMANCE ||
 			 pulsecore_game_is_active()) &&
 			smooth_busy >= PGPU_GAME_FLOOR_BUSY));
 	if (interactive) {

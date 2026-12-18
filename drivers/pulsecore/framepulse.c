@@ -1,16 +1,15 @@
 /* SPDX-License-Identifier: GPL-2.0 */
 /*
- * FramePulse + USAP LaunchPulse + RenderSprint + FrameIdle (v1.2.0):
- * - Touch/scroll micro-boosts for schedutil/PulseGov, devfreq, cpuidle.
+ * FramePulse + USAP LaunchPulse + RenderSprint + FrameIdle (v2.0.0):
+ * - VBlank / panel_hz-scaled touch/scroll micro-boosts for PulseGov, devfreq, cpuidle.
+ * - Zero-overhead screen-off fast paths across all interactive hooks.
  * - USAP LaunchPulse: detects BOTH Zygote/USAP forks (wake_up_new_task) AND
  *   Android 10-16 USAP pool specializations / warm app launches via
  *   __set_oom_adj() promotions to TOP_APP (oom_score_adj == 0) within 600 ms
  *   of a touch event.
- * - RenderSprint VIP + CASS Tier Separation: steers true frame-critical
- *   threads (RenderThread, UnityMain, GameThread, RHIThread, surfaceflinger,
- *   Flutter 1.ui/1.raster, Vulkan, Audio) onto Cortex-A75 (>= 576), while
- *   keeping generic top-app helper/worker threads below A55 capacity (<= 420)
- *   so 40+ app threads never dogpile onto the 2 big cores.
+ * - RenderSprint VIP + AudioShield: fast-path RT/uclamp gate + O(1) first-byte
+ *   classifier steering true frame-critical threads onto Cortex-A75 (>= 576)
+ *   while keeping generic helpers below A55 capacity (<= 420).
  * - FrameIdle: per-CPU VSync-aware deep-idle guard preventing 8 ms big_core-pd
  *   power-down stalls between 30/60/90 FPS frames on active VIP cores while
  *   letting all other CPUs deep-sleep normally.
@@ -19,6 +18,7 @@
 
 #include <linux/module.h>
 #include <linux/sched.h>
+#include <linux/sched/rt.h>
 #include <linux/sched/signal.h>
 #include <linux/cred.h>
 #include <linux/jiffies.h>
@@ -39,9 +39,10 @@
 #define FP_VBLANK_MIN_NS	5000000ULL	/* 200 Hz ceiling */
 #define FP_VBLANK_MAX_NS	25000000ULL	/* 40 Hz floor */
 #define FP_VBLANK_ACTIVE_MS	100U	/* active display scanout window */
-#define FP_VIP_CASS_SMOOTH	576U	/* cleanly > A55 cap (544) */
+#define FP_REF_90HZ_US		11111U	/* 90 Hz baseline frame period */
+#define FP_VIP_CASS_BALANCED	576U	/* cleanly > A55 cap (544) */
 #define FP_VIP_CASS_GAMING	608U
-#define FP_VIP_CASS_ULTRA	640U
+#define FP_VIP_CASS_PERF	640U
 #define FP_AUDIO_CASS_MIN	448U	/* sub-A55 cap (544): snappy, zero A75 dogpile */
 
 static atomic_t fp_enabled		= ATOMIC_INIT(1);
@@ -186,6 +187,51 @@ bool pulsecore_framepulse_is_thumb_hold(void)
 }
 EXPORT_SYMBOL_GPL(pulsecore_framepulse_is_thumb_hold);
 
+static inline bool fp_task_is_uclamp_boosted(struct task_struct *p)
+{
+#ifdef CONFIG_UCLAMP_TASK
+	struct uclamp_se eff = READ_ONCE(p->uclamp[UCLAMP_MIN]);
+	struct uclamp_se req = READ_ONCE(p->uclamp_req[UCLAMP_MIN]);
+
+	return eff.value > 0 || req.value > 0;
+#else
+	return false;
+#endif
+}
+
+static inline unsigned int fp_frame_period_us(void)
+{
+	unsigned int us, hz;
+
+	if (atomic_read_acquire(&fp_has_vblank)) {
+		us = (unsigned int)atomic_read(&fp_vblank_period_us);
+		if (us >= 4000U)
+			return us;
+	}
+	hz = pc_panel_hz();
+	if (hz < 40U || hz > 200U)
+		hz = 60U;
+	return 1000000U / hz;
+}
+
+/*
+ * Scale profile boost windows cleanly with active VBlank / panel refresh rate
+ * (90 Hz baseline = 1.0x; 60 Hz panel scales gently to cover equivalent frames).
+ */
+static inline unsigned int fp_scale_boost_ms(unsigned int base_ms)
+{
+	unsigned int period_us, scaled;
+
+	if (!base_ms)
+		return 0;
+	period_us = fp_frame_period_us();
+	if (period_us <= 12500U)
+		return base_ms;
+
+	scaled = (base_ms * min(period_us, 16667U)) / FP_REF_90HZ_US;
+	return min_t(unsigned int, min(scaled, base_ms + 40U), 500U);
+}
+
 static inline void fp_arm_window(unsigned int ms)
 {
 	unsigned long now = jiffies;
@@ -261,7 +307,7 @@ void pulsecore_framepulse_input_event(unsigned int type, unsigned int code,
 				if (atomic_read(&fp_mt_slots_down) < 10)
 					atomic_inc(&fp_mt_slots_down);
 				fp_note_touch_start();
-				fp_arm_window(READ_ONCE(input_boost_ms));
+				fp_arm_window(fp_scale_boost_ms(READ_ONCE(input_boost_ms)));
 				pulsecore_pulsegov_kick(READ_ONCE(util_clamp_min));
 			} else if (atomic_dec_if_positive(&fp_mt_slots_down) <= 0) {
 				fp_clear_touch_hold();
@@ -274,7 +320,7 @@ void pulsecore_framepulse_input_event(unsigned int type, unsigned int code,
 				       READ_ONCE(fp_touch_start_jiffies) +
 				       msecs_to_jiffies(FP_THUMB_HOLD_MS)))
 				atomic_set(&fp_thumb_hold_active, 1);
-			fp_arm_window(READ_ONCE(scroll_boost_ms));
+			fp_arm_window(fp_scale_boost_ms(READ_ONCE(scroll_boost_ms)));
 		}
 		return;
 	}
@@ -283,7 +329,7 @@ void pulsecore_framepulse_input_event(unsigned int type, unsigned int code,
 		if (code == BTN_TOUCH) {
 			if (value > 0) {
 				fp_note_touch_start();
-				fp_arm_window(READ_ONCE(input_boost_ms));
+				fp_arm_window(fp_scale_boost_ms(READ_ONCE(input_boost_ms)));
 				pulsecore_pulsegov_kick(READ_ONCE(util_clamp_min));
 			} else {
 				fp_clear_touch_hold();
@@ -297,7 +343,7 @@ void pulsecore_framepulse_input_event(unsigned int type, unsigned int code,
 			case KEY_VOLUMEDOWN:
 			case KEY_HOME:
 			case KEY_BACK:
-				fp_arm_window(READ_ONCE(input_boost_ms));
+				fp_arm_window(fp_scale_boost_ms(READ_ONCE(input_boost_ms)));
 				pulsecore_pulsegov_kick(READ_ONCE(util_clamp_min));
 				break;
 			default:
@@ -319,7 +365,8 @@ void pulsecore_framepulse_on_fork(struct task_struct *parent,
 	bool is_zygote = false;
 
 	if (!pc_running() || !atomic_read(&fp_enabled) ||
-	    !atomic_read(&fp_launch_enabled) || !parent || !child)
+	    !atomic_read(&fp_launch_enabled) || !pulsecore_screen_is_on() ||
+	    !parent || !child)
 		return;
 	if (child->flags & (PF_KTHREAD | PF_EXITING))
 		return;
@@ -356,7 +403,8 @@ void pulsecore_framepulse_on_fg_promote(struct task_struct *task,
 
 	pulsecore_mempulse_note_fg_task(task);
 
-	if (!atomic_read(&fp_enabled) || !atomic_read(&fp_launch_enabled))
+	if (!atomic_read(&fp_enabled) || !atomic_read(&fp_launch_enabled) ||
+	    !pulsecore_screen_is_on())
 		return;
 	if (prev_adj <= 0)
 		return;
@@ -374,7 +422,7 @@ void pulsecore_framepulse_note_vip_cpu(int cpu)
 	unsigned long now;
 
 	if (!pc_running() || !atomic_read(&fp_enabled) ||
-	    !atomic_read(&fp_frame_idle))
+	    !atomic_read(&fp_frame_idle) || !pulsecore_screen_is_on())
 		return;
 	if ((unsigned int)cpu >= nr_cpu_ids)
 		return;
@@ -395,7 +443,8 @@ void pulsecore_framepulse_on_vblank(u64 ts_ns)
 {
 	u64 prev;
 
-	if (!pc_running() || !atomic_read(&fp_enabled) || !ts_ns)
+	if (!pc_running() || !atomic_read(&fp_enabled) ||
+	    !pulsecore_screen_is_on() || !ts_ns)
 		return;
 
 	prev = READ_ONCE(fp_last_vblank_ns);
@@ -423,7 +472,8 @@ EXPORT_SYMBOL_GPL(pulsecore_framepulse_on_vblank);
 
 bool pulsecore_framepulse_vblank_active(void)
 {
-	if (!pc_running() || !atomic_read(&fp_enabled))
+	if (!pc_running() || !atomic_read(&fp_enabled) ||
+	    !pulsecore_screen_is_on())
 		return false;
 	if (!atomic_read_acquire(&fp_has_vblank))
 		return false;
@@ -437,34 +487,44 @@ unsigned int pulsecore_framepulse_display_hz(void)
 {
 	unsigned int us;
 
-	if (!pc_running() || !atomic_read(&fp_enabled))
+	if (!pc_running() || !atomic_read(&fp_enabled) ||
+	    !pulsecore_screen_is_on())
 		return 0;
-	if (!atomic_read_acquire(&fp_has_vblank))
-		return 0;
-
-	us = (unsigned int)atomic_read(&fp_vblank_period_us);
-	if (us < 4000U)
-		return 0;
-	return (1000000U + (us >> 1)) / us;
+	if (atomic_read_acquire(&fp_has_vblank)) {
+		us = (unsigned int)atomic_read(&fp_vblank_period_us);
+		if (us >= 4000U)
+			return (1000000U + (us >> 1)) / us;
+	}
+	return pc_panel_hz();
 }
 EXPORT_SYMBOL_GPL(pulsecore_framepulse_display_hz);
 
 /*
- * RenderSprint (v1.2.0): zero-daemon, O(1) first-byte identification of
- * strictly frame-critical compositor, render, input, audio, Flutter/Chromium,
- * and game-engine main/gfx threads. Intentionally excludes bulk parallel
- * worker pools (Job.Worker, TaskGraphNP, FAsyncLoading) so they spread across
- * the 6 little cores instead of crowding the 2 big cores.
+ * RenderSprint (v2.0.0): zero-daemon, fast-path RT/uclamp/policy gate + O(1)
+ * first-byte dispatch for strictly frame-critical compositor, render, input,
+ * Flutter/Chromium, and game-engine main/gfx threads. Immediately returns
+ * false when screen is off or for non-RT/non-uclamp background tasks before
+ * touching comm string comparisons.
  */
 bool pulsecore_is_render_thread(struct task_struct *p)
 {
 	const char *c;
 
 	if (!pc_running() || !atomic_read(&fp_enabled) ||
-	    !atomic_read(&fp_render_sprint) || !p)
+	    !atomic_read(&fp_render_sprint) || !pulsecore_screen_is_on() || !p)
 		return false;
 	if (p->flags & (PF_KTHREAD | PF_EXITING))
 		return false;
+
+	/* Fast O(1) RT/uclamp/policy gate before string comparisons. */
+	if (!rt_task(p)) {
+		if (p->policy == SCHED_BATCH || p->policy == SCHED_IDLE ||
+		    task_nice(p) >= 5)
+			return false;
+		if (!fp_task_is_uclamp_boosted(p) && likely(p->signal) &&
+		    READ_ONCE(p->signal->oom_score_adj) > 200)
+			return false;
+	}
 
 	c = p->comm;
 	switch (c[0]) {
@@ -529,14 +589,9 @@ bool pulsecore_is_render_thread(struct task_struct *p)
 EXPORT_SYMBOL_GPL(pulsecore_is_render_thread);
 
 /*
- * AudioShield (v1.3.0): O(1) first-byte classifier for hard audio mixers AND
- * CFS video/media audio feeder threads (ExoPlayer:Playback, MediaCodec_looper,
- * CodecLooper, NuPlayerDecoder, media.swcodec, FMOD) whose starvation causes
- * ALSA/AGDSP DMA ring-buffer underruns ("trrrttt" buzz) during heavy video lag.
- *
- * CFS media feeders stay below A55 capacity (FP_AUDIO_CASS_MIN = 448 < 544)
- * while receiving LAVD-Lite preemption immunity, SwapFlow/IOFlow priority, and
- * PulseGov 0-us reflex — zero Cortex-A75 dogpiling!
+ * AudioShield (v2.0.0): fast-path RT/uclamp/policy gate + O(1) first-byte
+ * classifier for hard audio mixers AND CFS video/media audio feeder threads.
+ * Stays active during screen-off so background audio playback never XRUNs.
  */
 bool pulsecore_is_audio_thread(struct task_struct *p)
 {
@@ -546,6 +601,14 @@ bool pulsecore_is_audio_thread(struct task_struct *p)
 		return false;
 	if (p->flags & (PF_KTHREAD | PF_EXITING))
 		return false;
+
+	/* Fast O(1) RT/uclamp/policy gate before string comparisons. */
+	if (!rt_task(p)) {
+		if (p->policy == SCHED_BATCH || p->policy == SCHED_IDLE)
+			return false;
+		if (task_nice(p) >= 5 && !fp_task_is_uclamp_boosted(p))
+			return false;
+	}
 
 	c = p->comm;
 	switch (c[0]) {
@@ -580,7 +643,7 @@ EXPORT_SYMBOL_GPL(pulsecore_is_audio_thread);
 bool pulsecore_framepulse_launch_active(void)
 {
 	if (!pc_running() || !atomic_read(&fp_enabled) ||
-	    !atomic_read(&fp_launch_enabled))
+	    !atomic_read(&fp_launch_enabled) || !pulsecore_screen_is_on())
 		return false;
 	if (!atomic_read(&fp_launch_pid))
 		return false;
@@ -590,7 +653,8 @@ EXPORT_SYMBOL_GPL(pulsecore_framepulse_launch_active);
 
 bool pulsecore_framepulse_boost_active(void)
 {
-	if (!pc_running() || !atomic_read(&fp_enabled))
+	if (!pc_running() || !atomic_read(&fp_enabled) ||
+	    !pulsecore_screen_is_on())
 		return false;
 	if (pulsecore_framepulse_launch_active())
 		return true;
@@ -643,7 +707,8 @@ unsigned int pulsecore_framepulse_cass_uclamp_min(struct task_struct *p)
 	unsigned int uc = 0;
 	bool is_vip;
 
-	if (!pc_running() || !atomic_read(&fp_enabled) || !p)
+	if (!pc_running() || !atomic_read(&fp_enabled) ||
+	    !pulsecore_screen_is_on() || !p)
 		return 0;
 	if (p->flags & (PF_KTHREAD | PF_EXITING))
 		return 0;
@@ -660,14 +725,14 @@ unsigned int pulsecore_framepulse_cass_uclamp_min(struct task_struct *p)
 		unsigned int vip_uc = READ_ONCE(fg_cass_uclamp);
 		enum pulsecore_profile prof = pulsecore_profile();
 
-		if (prof == PC_PROFILE_ULTRA && vip_uc < FP_VIP_CASS_ULTRA)
-			vip_uc = FP_VIP_CASS_ULTRA;
+		if (prof == PC_PROFILE_PERFORMANCE && vip_uc < FP_VIP_CASS_PERF)
+			vip_uc = FP_VIP_CASS_PERF;
 		else if (prof == PC_PROFILE_GAMING && vip_uc < FP_VIP_CASS_GAMING)
 			vip_uc = FP_VIP_CASS_GAMING;
-		else if ((prof == PC_PROFILE_SMOOTH ||
+		else if ((prof == PC_PROFILE_BALANCED ||
 			  pulsecore_framepulse_boost_active()) &&
-			 vip_uc < FP_VIP_CASS_SMOOTH)
-			vip_uc = FP_VIP_CASS_SMOOTH;
+			 vip_uc < FP_VIP_CASS_BALANCED)
+			vip_uc = FP_VIP_CASS_BALANCED;
 
 		if (vip_uc > uc)
 			uc = vip_uc;
@@ -751,22 +816,18 @@ unsigned int pulsecore_framepulse_idle_latency_cap_us(void)
 		return 0;
 
 	prof = pulsecore_profile();
-	if ((prof == PC_PROFILE_SMOOTH || prof == PC_PROFILE_GAMING ||
-	     prof == PC_PROFILE_ULTRA) && min(headroom, gscale) >= 512U) {
+	if ((prof == PC_PROFILE_BALANCED || prof == PC_PROFILE_GAMING ||
+	     prof == PC_PROFILE_PERFORMANCE) && min(headroom, gscale) >= 512U) {
 		unsigned long vip_j = raw_cpu_read(fp_vip_jiffies);
-		unsigned int win_ms = FP_FRAMEIDLE_WINDOW_MS;
+		unsigned int p_us = fp_frame_period_us();
+		unsigned int win_ms;
 
-		if (atomic_read_acquire(&fp_has_vblank)) {
-			unsigned int p_us;
+		if (atomic_read_acquire(&fp_has_vblank) &&
+		    !pulsecore_framepulse_vblank_active())
+			return 0;
 
-			/* Static screen: let VIP big cores deep-sleep immediately. */
-			if (!pulsecore_framepulse_vblank_active())
-				return 0;
-			p_us = (unsigned int)atomic_read(&fp_vblank_period_us);
-			if (p_us >= 4000U)
-				win_ms = clamp((p_us * 2U) / 1000U + 2U,
-					       20U, FP_FRAMEIDLE_WINDOW_MS);
-		}
+		win_ms = clamp((p_us * 2U) / 1000U + 2U,
+			       20U, FP_FRAMEIDLE_WINDOW_MS);
 
 		if (vip_j && time_before(jiffies,
 					 vip_j + msecs_to_jiffies(win_ms))) {

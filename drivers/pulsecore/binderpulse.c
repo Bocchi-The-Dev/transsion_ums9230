@@ -1,13 +1,14 @@
 /* SPDX-License-Identifier: GPL-2.0 */
 /*
- * BinderPulse (v1.2.0): zero-allocation synchronous Binder IPC critical-path
- * accelerator with VIP transitivity.
+ * BinderPulse (v2.0.0): zero-allocation, 100% lock-free synchronous Binder IPC
+ * critical-path accelerator with VIP transitivity.
  *
- * When a foreground task (oom_score_adj <= 100) or an already BinderPulse-
- * boosted thread dispatches a synchronous Binder RPC, the waking target worker
- * thread PID is stamped in a lock-free 16-slot table for a short window
- * (15-45 ms). If the caller is a RenderSprint VIP, RT task, or already VIP-
- * boosted Binder worker, the slot is marked VIP (transitive priority):
+ * Uses a lock-free 16-slot atomic64_t table (zero spinlocks on scheduler,
+ * cpufreq, or binder hotpaths). When a foreground task (oom_score_adj <= 100)
+ * or an already BinderPulse-boosted thread dispatches a synchronous Binder RPC,
+ * the waking target worker thread PID is stamped for a short window (15-45 ms).
+ * If the caller is a RenderSprint VIP, RT task, or already VIP-boosted Binder
+ * worker, the slot is marked VIP (1-hop transitive priority):
  *   - VIP Binder IPC: CASS big-core steering (>= 580) + PulseGov reflex +
  *     CacheAnchor + FrameIdle protection (SurfaceFlinger/RenderThread/Audio).
  *   - Regular FG Binder IPC: sub-A55-capacity responsive floor (320-448) so
@@ -25,7 +26,6 @@
 #include <linux/sched/signal.h>
 #include <linux/jiffies.h>
 #include <linux/atomic.h>
-#include <linux/spinlock.h>
 #include <linux/sysfs.h>
 #include <linux/percpu.h>
 #include "pulsecore_internal.h"
@@ -35,23 +35,36 @@
 #define BP_VIP_CASS_MIN		580U	/* cleanly > A55 cap (544) for A75 */
 
 struct bp_slot {
-	pid_t pid;
+	atomic64_t key;			/* ((u64)(u32)pid << 1) | (vip ? 1 : 0) */
 	unsigned long until_jiffies;
-	u8 vip;
 };
 
-static DEFINE_RAW_SPINLOCK(bp_slots_lock);
 static struct bp_slot bp_slots[BP_SLOTS];
-static unsigned int bp_cursor;
+static atomic_t bp_cursor		= ATOMIC_INIT(0);
 static atomic_t bp_enabled		= ATOMIC_INIT(1);
 static unsigned int bp_boost_ms		= 25;
-static unsigned int bp_util_floor	= 224;
-static unsigned int bp_cass_uclamp_min	= 320;
+static unsigned int bp_util_floor	= 256;
+static unsigned int bp_cass_uclamp_min	= 352;
 
 static DEFINE_PER_CPU(unsigned long, bp_stat_boosts);
 static DEFINE_PER_CPU(unsigned long, bp_stat_vip_boosts);
 static DEFINE_PER_CPU(unsigned long, bp_stat_cass_steers);
 static DEFINE_PER_CPU(unsigned long, bp_stat_sugov_hits);
+
+static inline u64 bp_pack_key(pid_t pid, bool vip)
+{
+	return ((u64)(u32)pid << 1) | (vip ? 1ULL : 0ULL);
+}
+
+static inline pid_t bp_key_pid(u64 key)
+{
+	return (pid_t)(u32)(key >> 1);
+}
+
+static inline bool bp_key_vip(u64 key)
+{
+	return (key & 1ULL) != 0ULL;
+}
 
 static void bp_apply_profile(const struct pc_profile_data *cfg)
 {
@@ -63,25 +76,29 @@ static void bp_apply_profile(const struct pc_profile_data *cfg)
 static inline bool bp_slot_lookup(pid_t pid, bool *vip_out)
 {
 	unsigned long now = jiffies;
-	unsigned long flags;
 	unsigned int i;
-	bool found = false;
 
 	if (pid <= 0)
 		return false;
 
-	raw_spin_lock_irqsave(&bp_slots_lock, flags);
 	for (i = 0; i < BP_SLOTS; i++) {
-		if (bp_slots[i].pid == pid &&
-		    time_before(now, bp_slots[i].until_jiffies)) {
+		u64 k1 = (u64)atomic64_read(&bp_slots[i].key);
+		unsigned long until;
+
+		if (bp_key_pid(k1) != pid)
+			continue;
+		smp_rmb();
+		until = READ_ONCE(bp_slots[i].until_jiffies);
+		smp_rmb();
+		if ((u64)atomic64_read(&bp_slots[i].key) != k1)
+			continue;
+		if (time_before(now, until)) {
 			if (vip_out)
-				*vip_out = bp_slots[i].vip != 0;
-			found = true;
-			break;
+				*vip_out = bp_key_vip(k1);
+			return true;
 		}
 	}
-	raw_spin_unlock_irqrestore(&bp_slots_lock, flags);
-	return found;
+	return false;
 }
 
 static inline unsigned int bp_effective_scale(unsigned int val)
@@ -139,13 +156,13 @@ static inline bool bp_caller_is_interactive(struct task_struct *caller,
 
 /*
  * Called from drivers/android/binder.c:binder_wakeup_thread_ilocked() under
- * proc->inner_lock (atomic spinlock context). O(16) scan under leaf raw spinlock.
+ * proc->inner_lock (atomic spinlock context). 100% lock-free O(16) scan.
  */
 void pulsecore_binderpulse_on_sync(struct task_struct *caller,
 				   struct task_struct *target)
 {
 	unsigned int ms, i, idx;
-	unsigned long now, until, flags;
+	unsigned long now, until;
 	bool caller_vip = false;
 	bool updated = false;
 	pid_t tpid;
@@ -170,46 +187,58 @@ void pulsecore_binderpulse_on_sync(struct task_struct *caller,
 	now = jiffies;
 	until = now + msecs_to_jiffies(ms);
 
-	raw_spin_lock_irqsave(&bp_slots_lock, flags);
 	/* Refresh existing slot or claim an expired slot before evicting live ones. */
 	idx = BP_SLOTS;
 	for (i = 0; i < BP_SLOTS; i++) {
-		pid_t spid = bp_slots[i].pid;
+		u64 k = (u64)atomic64_read(&bp_slots[i].key);
+		pid_t spid = bp_key_pid(k);
 
 		if (spid == tpid) {
-			unsigned long old_until = bp_slots[i].until_jiffies;
-			u8 prev_vip = bp_slots[i].vip;
+			unsigned long old_until;
+			bool new_vip;
 
-			bp_slots[i].until_jiffies = until;
+			smp_rmb();
+			old_until = READ_ONCE(bp_slots[i].until_jiffies);
 			/*
 			 * Preserve an in-flight VIP boost until its window expires
 			 * so an overlapping non-VIP ping cannot strip A75 priority
 			 * mid-frame, while still releasing A75 once expired.
 			 */
-			if (caller_vip)
-				bp_slots[i].vip = 1;
-			else if (!prev_vip || !time_before(now, old_until))
-				bp_slots[i].vip = 0;
+			new_vip = caller_vip ||
+				  (bp_key_vip(k) && time_before(now, old_until));
+			WRITE_ONCE(bp_slots[i].until_jiffies, until);
+			smp_wmb();
+			atomic64_set(&bp_slots[i].key,
+				     bp_pack_key(tpid, new_vip));
 			updated = true;
 			break;
 		}
-		if (idx == BP_SLOTS &&
-		    (spid == 0 || !time_before(now, bp_slots[i].until_jiffies)))
-			idx = i;
+		if (idx == BP_SLOTS) {
+			if (spid == 0) {
+				idx = i;
+			} else {
+				smp_rmb();
+				if (!time_before(now, READ_ONCE(bp_slots[i].until_jiffies)))
+					idx = i;
+			}
+		}
 	}
 
 	if (!updated) {
 		if (idx == BP_SLOTS)
-			idx = bp_cursor++ & BP_SLOT_MASK;
-		bp_slots[idx].pid = tpid;
-		bp_slots[idx].until_jiffies = until;
-		bp_slots[idx].vip = caller_vip ? 1 : 0;
+			idx = ((unsigned int)atomic_inc_return(&bp_cursor) - 1U) &
+			      BP_SLOT_MASK;
+		atomic64_set(&bp_slots[idx].key, 0);
+		smp_wmb();
+		WRITE_ONCE(bp_slots[idx].until_jiffies, until);
+		smp_wmb();
+		atomic64_set(&bp_slots[idx].key,
+			     bp_pack_key(tpid, caller_vip));
 	}
 
 	this_cpu_inc(bp_stat_boosts);
 	if (caller_vip)
 		this_cpu_inc(bp_stat_vip_boosts);
-	raw_spin_unlock_irqrestore(&bp_slots_lock, flags);
 
 	if (caller_vip && pulsecore_screen_is_on())
 		pulsecore_pulsegov_kick(READ_ONCE(bp_util_floor));
@@ -247,7 +276,7 @@ unsigned int pulsecore_binderpulse_util_floor(struct task_struct *task)
 }
 EXPORT_SYMBOL_GPL(pulsecore_binderpulse_util_floor);
 
-unsigned int pulsecore_binderpulse_cass_uclamp_min(struct task_struct *task)
+unsigned int bp_cass_uclamp_min_for_task(struct task_struct *task)
 {
 	unsigned int base_uc, uc;
 	bool is_vip = false;
@@ -274,7 +303,6 @@ unsigned int pulsecore_binderpulse_cass_uclamp_min(struct task_struct *task)
 		this_cpu_inc(bp_stat_cass_steers);
 	return uc;
 }
-EXPORT_SYMBOL_GPL(pulsecore_binderpulse_cass_uclamp_min);
 
 int bp_telemetry_snprint(char *buf, size_t size)
 {
@@ -376,11 +404,10 @@ int __init binderpulse_init(void)
 	int ret;
 
 	for (i = 0; i < BP_SLOTS; i++) {
-		bp_slots[i].pid = 0;
-		bp_slots[i].until_jiffies = jiffies;
-		bp_slots[i].vip = 0;
+		atomic64_set(&bp_slots[i].key, 0);
+		WRITE_ONCE(bp_slots[i].until_jiffies, jiffies);
 	}
-	bp_cursor = 0;
+	atomic_set(&bp_cursor, 0);
 	pc_subsystems[PC_SUBSYS_BINDERPULSE].apply_profile = bp_apply_profile;
 	ret = kobject_init_and_add(&pc_subsystems[PC_SUBSYS_BINDERPULSE].kobj,
 				   &bp_ktype, pc_root_kobj, "%s",

@@ -1,13 +1,14 @@
 /* SPDX-License-Identifier: GPL-2.0 */
 /*
- * PulseGuard (v1.5.0): self-healing stability supervisor & panic blackbox.
+ * PulseGuard (v2.0.0): self-healing stability supervisor & panic blackbox.
  *
  * Computes a lock-free stability health score (0..100) cached over a 20 ms TTL
- * from ThermFlow DualTherm headroom, MemSched TruePSI memory/IO pressure, and
- * recent OOM events (bypassed on OOM notes and sysfs reads):
+ * strictly from MemSched TruePSI memory pressure (3-tier RAM weights: 40/32/22),
+ * PSI IO thrashing, and recent OOM events (zero thermal double-counting —
+ * ThermFlow already scales headroom 0..1024 smoothly):
  *   NORMAL   (>= 70):              100% boost scale (1024)
  *   GUARDED  (35..69, exit >= 74):  50% boost scale (512)
- *   DEGRADED (< 35, exit >= 41):    25% boost scale (256) on thermal/pressure
+ *   DEGRADED (< 35, exit >= 41):    25% boost scale (256) on pressure/IO
  *                                  degraded; 0% boost scale (0) strictly when
  *                                  pg_oom_recent > 0 (maximizes kswapd reclaim
  *                                  discount and sheds all boosts).
@@ -100,12 +101,29 @@ void pulsecore_guard_note_oom(void)
 }
 EXPORT_SYMBOL_GPL(pulsecore_guard_note_oom);
 
+bool pg_oom_active(void)
+{
+	return atomic_read(&pg_oom_recent) > 0;
+}
+
+static int pg_ram_pressure_weight(void)
+{
+	switch (pc_ram_tier()) {
+	case PC_RAM_3GB:
+		return 40;
+	case PC_RAM_4GB:
+		return 32;
+	case PC_RAM_8GB:
+	default:
+		return 22;
+	}
+}
+
 static int pg_evaluate_locked_free(bool force)
 {
 	unsigned long now = jiffies;
 	unsigned long ttl = max_t(unsigned long, msecs_to_jiffies(20), 1UL);
-	unsigned int headroom;
-	int pressure, io_pres, therm_pen, pres_weight, pres_pen;
+	int pressure, io_pres, pres_weight, pres_pen;
 	int oom_pen, io_weight, io_pen, score, prev, next, deg_th, grd_th;
 
 	if (!force) {
@@ -121,16 +139,14 @@ static int pg_evaluate_locked_free(bool force)
 		atomic_long_set(&pg_next_eval_jiffies, (long)(now + ttl));
 	}
 
-	headroom = pulsecore_thermflow_headroom();
 	pressure = pulsecore_memsched_pressure();
 	io_pres = pulsecore_memsched_io_pressure();
-	therm_pen = (int)(((PC_FP_ONE - min(headroom, PC_FP_ONE)) * 50U) >> 10);
-	pres_weight = pc_is_low_ram() ? 35 : 25;
+	pres_weight = pg_ram_pressure_weight();
 	pres_pen = (int)((clamp(pressure, 0, (int)PC_FP_ONE) * pres_weight) >> 10);
 	oom_pen = pg_oom_penalty_now();
-	io_weight = (oom_pen == 0 && headroom >= 384U) ? 20 : 25;
+	io_weight = (oom_pen == 0 && pc_is_ufs()) ? 20 : 25;
 	io_pen = (int)((clamp(io_pres, 0, (int)PC_FP_ONE) * io_weight) >> 10);
-	score = clamp(100 - therm_pen - pres_pen - io_pen - oom_pen, 0, 100);
+	score = clamp(100 - pres_pen - io_pen - oom_pen, 0, 100);
 	prev = atomic_read(&pg_state);
 	next = prev;
 	deg_th = (int)READ_ONCE(pg_degraded_thresh);
@@ -147,11 +163,6 @@ static int pg_evaluate_locked_free(bool force)
 	} else if (score < grd_th) {
 		next = PG_STATE_GUARDED;
 	} else if (prev == PG_STATE_GUARDED) {
-		/*
-		 * Exit hysteresis of +4 (score >= 74) guarantees recovery from
-		 * GUARDED whenever thermal headroom & OOM are clean, even if
-		 * memory pressure momentarily hits its 25-point cap (100-25=75).
-		 */
 		if (score >= grd_th + 4)
 			next = PG_STATE_NORMAL;
 	} else {
@@ -163,8 +174,8 @@ static int pg_evaluate_locked_free(bool force)
 			int oom_rec = atomic_read(&pg_oom_recent);
 
 			atomic_inc(&pg_guard_trips);
-			pr_warn_ratelimited("degraded (health=%d headroom=%u pressure=%d io_pressure=%d oom=%d), scale=%u\n",
-					    score, headroom, pressure, io_pres,
+			pr_warn_ratelimited("degraded (health=%d pressure=%d io_pressure=%d oom=%d), scale=%u\n",
+					    score, pressure, io_pres,
 					    oom_rec,
 					    oom_rec > 0 ? 0U : (PC_FP_ONE / 4));
 		} else if (prev == PG_STATE_DEGRADED) {
@@ -203,16 +214,20 @@ EXPORT_SYMBOL_GPL(pulsecore_guard_is_degraded);
 /* Zero-allocation flight recorder: logs PulseCore state into dmesg/ramoops on panic. */
 static int pg_panic_cb(struct notifier_block *nb, unsigned long action, void *data)
 {
+	const struct pc_hw_profile *hw = pc_hw_profile();
 	int st = atomic_read(&pg_state);
 
 	if (st < 0 || st >= PG_STATE_MAX)
 		st = PG_STATE_NORMAL;
 
-	pr_emerg("PulseCore %s blackbox: enabled=%d profile=%s low_ram=%d guard=%s health=%d trips=%d headroom=%u pressure=%d io_pressure=%d oom=%d launch=%d boost=%d\n",
+	pr_emerg("PulseCore %s blackbox: enabled=%d profile=%s hw=%s/%s/%s/%uHz guard=%s health=%d trips=%d headroom=%u pressure=%d io_pressure=%d oom=%d launch=%d boost=%d\n",
 		 PULSECORE_VERSION,
 		 pc_running() ? 1 : 0,
 		 pulsecore_profile_name(pulsecore_profile()),
-		 pc_is_low_ram() ? 1 : 0,
+		 pc_ram_tier_name(hw->ram_tier),
+		 pc_is_ufs() ? "UFS" : "eMMC",
+		 pc_device_name(hw->device),
+		 hw->panel_refresh_hz,
 		 pg_state_names[st],
 		 atomic_read(&pg_last_score),
 		 atomic_read(&pg_guard_trips),
@@ -232,18 +247,22 @@ static bool pg_panic_registered;
 
 int pg_telemetry_snprint(char *buf, size_t size)
 {
+	const struct pc_hw_profile *hw = pc_hw_profile();
 	int st = pg_evaluate_locked_free(true);
 
 	if (st < 0 || st >= PG_STATE_MAX)
 		st = PG_STATE_NORMAL;
 
 	return scnprintf(buf, size,
-			 "pg_enabled=%d\npg_state=%s\npg_health=%d\npg_io_pressure=%d\npg_low_ram=%d\npg_trips=%d\npg_oom_total=%d\npg_oom_recent=%d\n",
+			 "pg_enabled=%d\npg_state=%s\npg_health=%d\npg_io_pressure=%d\npg_hw_profile=%s_%s_%s_%uHz\npg_trips=%d\npg_oom_total=%d\npg_oom_recent=%d\n",
 			 atomic_read(&pg_enabled),
 			 pg_state_names[st],
 			 atomic_read(&pg_last_score),
 			 pulsecore_memsched_io_pressure(),
-			 pc_is_low_ram() ? 1 : 0,
+			 pc_ram_tier_name(hw->ram_tier),
+			 pc_is_ufs() ? "UFS" : "eMMC",
+			 pc_device_name(hw->device),
+			 hw->panel_refresh_hz,
 			 atomic_read(&pg_guard_trips),
 			 atomic_read(&pg_oom_total),
 			 atomic_read(&pg_oom_recent));
@@ -285,18 +304,23 @@ static struct kobj_attribute pg_attr_state = __ATTR_RO(state);
 
 static ssize_t stats_show(struct kobject *k, struct kobj_attribute *a, char *buf)
 {
+	const struct pc_hw_profile *hw = pc_hw_profile();
 	int st = pg_evaluate_locked_free(true);
 
 	if (st < 0 || st >= PG_STATE_MAX)
 		st = PG_STATE_NORMAL;
 	return scnprintf(buf, PAGE_SIZE,
-			 "state=%s health=%d scale=%u trips=%d oom_total=%d oom_recent=%d\n",
+			 "state=%s health=%d scale=%u trips=%d oom_total=%d oom_recent=%d hw=%s/%s/%s/%uHz\n",
 			 pg_state_names[st],
 			 atomic_read(&pg_last_score),
 			 pulsecore_guard_boost_scale(),
 			 atomic_read(&pg_guard_trips),
 			 atomic_read(&pg_oom_total),
-			 atomic_read(&pg_oom_recent));
+			 atomic_read(&pg_oom_recent),
+			 pc_ram_tier_name(hw->ram_tier),
+			 pc_is_ufs() ? "UFS" : "eMMC",
+			 pc_device_name(hw->device),
+			 hw->panel_refresh_hz);
 }
 static struct kobj_attribute pg_attr_stats = __ATTR_RO(stats);
 

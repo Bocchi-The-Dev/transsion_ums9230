@@ -1,17 +1,18 @@
 /* SPDX-License-Identifier: GPL-2.0 */
 /*
- * PulseCore - public kernel hook API (v1.5.0 — "Helix Tweaked")
+ * PulseCore - public kernel hook API (v2.0.0 — "Helix Tweaked")
  *
  * Seven coordinated, KMI-safe Android QoL subsystems + PulseGov CPU &
  * PulseGPU devfreq governors, with zero-overhead compile-time stubs:
- *   ThermFlow (+DualTherm SoC+Battery fusion & ThermalPredict),
- *   MemPulse (+CompactGuard, SwapFlow, SlabShield, UID-clean fg_chain),
+ *   ThermFlow (+DualTherm SoC+Battery fusion, GPU temp export & ThermalPredict),
+ *   MemPulse (+CompactGuard, SwapFlow, SlabShield, lock-free TGID fg_chain,
+ *             RAM-tiered MGLRU touch reclaim shield),
  *   MemSched (+TruePSI, LAVD-Lite BORE latency-criticality, EEVDF latency,
  *             AudioShield preemption immunity, CASS containment, non-starving CacheAnchor),
  *   FramePulse (+USAP LaunchPulse, FrameIdle VSync guard, RenderSprint VIP,
  *               AudioShield zero-XRUN media/audio classifier, CASS tier separation, PulseKick),
- *   IOFlow (+TruePSI IO congestion, WriteFlow, iowait gate),
- *   BinderPulse (+1-hop bounded VIP), PulseGuard, PulseGov (+FEAS-Lite GPU-Sync),
+ *   IOFlow (+eMMC/UFS × RAM-tier adaptive readahead, TruePSI IO congestion, WriteFlow, iowait gate),
+ *   BinderPulse (+lock-free atomic64 1-hop bounded VIP), PulseGuard, PulseGov (+FEAS-Lite GPU-Sync),
  *   and PulseGPU (+FrameSmooth asymmetric EMA & GPU-bound detector).
  */
 #ifndef _LINUX_PULSECORE_H
@@ -20,7 +21,7 @@
 #include <linux/types.h>
 #include <linux/errno.h>
 
-#define PULSECORE_VERSION	"1.5.0"
+#define PULSECORE_VERSION	"2.0.0"
 
 struct task_struct;
 struct notifier_block;
@@ -28,12 +29,10 @@ struct power_supply;
 union power_supply_propval;
 
 enum pulsecore_profile {
-	PC_PROFILE_BALANCED = 0,
-	PC_PROFILE_BATTERY,
-	PC_PROFILE_SMOOTH,
-	PC_PROFILE_BYPASS,
+	PC_PROFILE_BATTERY = 0,
+	PC_PROFILE_BALANCED,
 	PC_PROFILE_GAMING,
-	PC_PROFILE_ULTRA,
+	PC_PROFILE_PERFORMANCE,
 	PC_PROFILE_MAX,
 };
 
@@ -92,12 +91,13 @@ void pulsecore_game_note_sample(unsigned int gpu_load_pct,
 typedef int (*pulsecore_bypass_cb_t)(void *data, bool enable);
 int pulsecore_register_bypass_charging_cb(pulsecore_bypass_cb_t cb, void *data);
 void pulsecore_unregister_bypass_charging_cb(void *data);
-bool pulsecore_bypass_charging_enabled(void);
 
-static inline int pulsecore_decidegc_to_mc(int decidegc)
-{
-	return decidegc * 100;
-}
+/* Mali GPU OC runtime cap & fallback callback bridge */
+int pulsecore_register_gpu_oc_cap_cb(int (*set_cb)(u32 khz, void *data),
+				     u32 (*get_cb)(void *data),
+				     int (*fb_cb)(void *data),
+				     void *data);
+void pulsecore_unregister_gpu_oc_cap_cb(void *data);
 #else
 static inline bool pulsecore_enabled(void) { return false; }
 static inline enum pulsecore_profile pulsecore_profile(void)
@@ -159,11 +159,15 @@ static inline int pulsecore_register_bypass_charging_cb(pulsecore_bypass_cb_t cb
 	return 0;
 }
 static inline void pulsecore_unregister_bypass_charging_cb(void *data) { }
-static inline bool pulsecore_bypass_charging_enabled(void) { return false; }
-static inline int pulsecore_decidegc_to_mc(int decidegc)
+static inline int
+pulsecore_register_gpu_oc_cap_cb(int (*set_cb)(u32 khz, void *data),
+				 u32 (*get_cb)(void *data),
+				 int (*fb_cb)(void *data),
+				 void *data)
 {
-	return decidegc * 100;
+	return 0;
 }
+static inline void pulsecore_unregister_gpu_oc_cap_cb(void *data) { }
 #endif /* CONFIG_PULSECORE */
 
 /* ---- PulseGov & PulseGPU (custom CPU & GPU governors) ---- */
@@ -209,6 +213,7 @@ int pulsecore_thermflow_filter_prop(struct power_supply *psy,
 				    const union power_supply_propval *val,
 				    union power_supply_propval *out_val);
 unsigned int pulsecore_thermflow_headroom(void);
+int pulsecore_thermflow_gpu_temp_mc(void);
 #else
 static inline int
 pulsecore_thermflow_filter_prop(struct power_supply *psy,
@@ -219,6 +224,7 @@ pulsecore_thermflow_filter_prop(struct power_supply *psy,
 	return 0;
 }
 static inline unsigned int pulsecore_thermflow_headroom(void) { return 1024; }
+static inline int pulsecore_thermflow_gpu_temp_mc(void) { return 0; }
 #endif
 
 /* ---- MemPulse (MGLRU / vmscan / OOM / CompactGuard / SwapFlow / SlabShield) ---- */
@@ -418,7 +424,6 @@ void pulsecore_binderpulse_on_sync(struct task_struct *caller,
 bool pulsecore_binderpulse_is_boosted(struct task_struct *task);
 bool pulsecore_binderpulse_is_vip(struct task_struct *task);
 unsigned int pulsecore_binderpulse_util_floor(struct task_struct *task);
-unsigned int pulsecore_binderpulse_cass_uclamp_min(struct task_struct *task);
 #else
 static inline void pulsecore_binderpulse_on_sync(struct task_struct *caller,
 						 struct task_struct *target) { }
@@ -432,11 +437,6 @@ static inline bool pulsecore_binderpulse_is_vip(struct task_struct *task)
 }
 static inline unsigned int
 pulsecore_binderpulse_util_floor(struct task_struct *task)
-{
-	return 0;
-}
-static inline unsigned int
-pulsecore_binderpulse_cass_uclamp_min(struct task_struct *task)
 {
 	return 0;
 }
