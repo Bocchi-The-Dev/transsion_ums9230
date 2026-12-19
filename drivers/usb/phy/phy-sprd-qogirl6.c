@@ -588,7 +588,7 @@ static int sprd_hsphy_vbus_notify(struct notifier_block *nb,
 		dev_info(phy->dev, "USB PHY is host mode\n");
 		return 0;
 	}
-	dev_info(phy->dev, "%s	event%d enter\n", __func__, event);
+	dev_info(phy->dev, "%s	event%lu enter\n", __func__, event);
 	pm_wakeup_event(phy->dev, 400);
 
 	if (event) {
