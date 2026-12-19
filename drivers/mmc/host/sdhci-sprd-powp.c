@@ -473,14 +473,14 @@ static int mmc_wp_ioctl_cmd(struct mmc_host *host, struct mmc_ioc_cmd __user *ic
 
 	/* reset emmc enable power-on write protect */
 	wp_dat[host->index].enabled = idata->ic.arg;
-	mmc_hw_reset(host);
+	mmc_hw_reset(card);
 
 cmd_done:
 	if (cmdq_dis) {
 		err = mmc_cmdq_enable(card);
 		if (err) {
 			pr_err("%s:(WP) cmdq enable fail, err=%d\n", mmc_hostname(host), err);
-			mmc_hw_reset(host);
+			mmc_hw_reset(card);
 		}
 	}
 

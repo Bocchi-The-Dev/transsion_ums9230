@@ -216,7 +216,7 @@ static ssize_t sdhci_sprd_set_timing_write(struct file *filp, const char __user 
 		cmdq_dis = true;
 	}
 
-	err = mmc_hw_reset(host);
+	err = mmc_hw_reset(card);
 	if (err >= 0)
 		pr_info("%s:(set timing) current speed is: [%s], set success!\n",
 			mmc_hostname(host), temp);
@@ -226,7 +226,7 @@ fail:
 		err = mmc_cmdq_enable(card);
 		if (err) {
 			pr_err("%s:(set timing) cmdq enable fail, err=%d\n", name, err);
-			mmc_hw_reset(host);
+			mmc_hw_reset(card);
 		}
 	}
 

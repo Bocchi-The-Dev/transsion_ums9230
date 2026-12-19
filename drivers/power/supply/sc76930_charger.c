@@ -73,7 +73,6 @@ struct sc76930_charger_info {
 	struct usb_phy *usb_phy;
 	struct notifier_block usb_notify;
 	struct power_supply *psy_usb;
-	struct power_supply_charge_current cur;
 	struct work_struct work;
 	struct delayed_work wdt_work;
 	struct delayed_work otg_work;

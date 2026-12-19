@@ -126,7 +126,7 @@ int ufs_sprd_get_syscon_reg(struct device_node *np,
 			    struct syscon_ufs *reg, const char *name);
 void ufs_sprd_get_gic_reg(struct ufs_hba *hba);
 void ufs_sprd_print_gic_reg(struct ufs_hba *hba);
-void ufs_sprd_uic_cmd_record(struct ufs_hba *hba, struct uic_command *ucmd, int str);
+void ufs_sprd_uic_cmd_record(struct ufs_hba *hba, const struct uic_command *ucmd, int str);
 int get_boot_mode(struct ufs_hba *hba);
 int ufs_efuse_calib_data(struct platform_device *pdev,
 				const char *cell_name);

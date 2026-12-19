@@ -192,7 +192,7 @@ struct kaslr_info {
 	uint64_t kaslr_offset;
 	uint64_t kimage_voffset;
 	uint64_t phys_offset;
-	uint64_t vabits_actual;
+	uint64_t vabits_val;
 };
 struct minidump_info_record {
 	char magic[20];
@@ -692,7 +692,7 @@ static int sysdump_info_init(void)
 		sprd_sysdump_info->sprd_kaslrinfo.kaslr_offset = kaslr_offset();
 		sprd_sysdump_info->sprd_kaslrinfo.kimage_voffset = kimage_voffset;
 		sprd_sysdump_info->sprd_kaslrinfo.phys_offset = PHYS_OFFSET;
-		sprd_sysdump_info->sprd_kaslrinfo.vabits_actual = (uint64_t)VA_BITS;
+		sprd_sysdump_info->sprd_kaslrinfo.vabits_val = (uint64_t)VA_BITS;
 #endif
 
 /*

@@ -254,7 +254,7 @@ static int mmc_health_handle(struct mmc_card *card)
 		err = mmc_cmdq_enable(card);
 		if (err) {
 			pr_err("%s: cmdq enable fail,err=%d\n", __func__, err);
-			mmc_hw_reset(card->host);
+			mmc_hw_reset(card);
 		}
 	}
 cmd_done:

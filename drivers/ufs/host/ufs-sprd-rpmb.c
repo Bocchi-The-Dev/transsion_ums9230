@@ -8,6 +8,8 @@
 
 #include <asm/unaligned.h>
 #include <linux/rpmb.h>
+#include <scsi/scsi_proto.h>
+#include <scsi/scsi_dbg.h>
 
 #include <ufs/ufshcd.h>
 #include "../core/ufshcd-priv.h"

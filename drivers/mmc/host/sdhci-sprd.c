@@ -22,6 +22,7 @@
 #include <linux/mfd/syscon.h>
 #include <trace/hooks/mmc.h>
 #include <linux/gpio/consumer.h>
+#include <linux/sched/clock.h>
 #include <linux/types.h>
 #include <linux/irqreturn.h>
 

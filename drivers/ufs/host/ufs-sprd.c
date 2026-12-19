@@ -15,6 +15,7 @@
 #include <linux/regulator/driver.h>
 #include <../drivers/regulator/internal.h>
 #include <linux/nvmem-consumer.h>
+#include <scsi/scsi_cmnd.h>
 
 #include <ufs/ufs.h>
 #include <ufs/ufshcd.h>
@@ -160,7 +161,7 @@ static void ufs_sprd_vh_prepare_command(void *data, struct ufs_hba *hba,
 {
 	struct ufs_sprd_host *host = ufshcd_get_variant(hba);
 
-	if (unlikely(host->ffu_is_process == TRUE))
+	if (unlikely(host->ffu_is_process == true))
 		prepare_command_send_in_ffu_state(hba, lrbp, err);
 
 	return;
@@ -192,10 +193,10 @@ void ufs_sprd_uic_cmd_record(struct ufs_hba *hba, const struct uic_command *ucmd
 {
 	struct ufs_uic_cmd_info uic_tmp = {};
 
-	if (sprd_ufs_debug_is_supported(hba) == TRUE) {
+	if (sprd_ufs_debug_is_supported(hba) == true) {
 		if (ucmd->command == UIC_CMD_DME_HIBER_ENTER &&
 		    str == UFS_CMD_COMP &&
-		    ufs_sprd_is_acc_forbid_after_h8_ee(hba) == TRUE) {
+		    ufs_sprd_is_acc_forbid_after_h8_ee(hba) == true) {
 			uic_tmp.dwc_hc_ee_h8_compl = true;
 			ufs_perf.h8_enter_compl_time_stamp = ktime_get();
 			ufshcd_common_trace(hba, UFS_TRACE_UIC_CMPL, &uic_tmp);
@@ -333,7 +334,7 @@ static void ufshcd_wb_size_work_handler(struct work_struct *work)
 static void ufs_sprd_vh_compl_cmd(void *data,
 				struct ufs_hba *hba, struct ufshcd_lrb *lrbp)
 {
-	if (sprd_ufs_debug_is_supported(hba) == TRUE) {
+	if (sprd_ufs_debug_is_supported(hba) == true) {
 		if (lrbp->cmd)
 			ufshcd_common_trace(hba, UFS_TRACE_COMPLETED, &lrbp->task_tag);
 		else if (lrbp->command_type == UTP_CMD_TYPE_DEV_MANAGE ||
@@ -381,7 +382,7 @@ static void ufs_sprd_vh_send_tm_cmd(void *data, struct ufs_hba *hba,
 	struct utp_task_req_desc *descp = &hba->utmrdl_base_addr[tag];
 	struct ufs_tm_cmd_info tm_tmp = {};
 
-	if (sprd_ufs_debug_is_supported(hba) == TRUE) {
+	if (sprd_ufs_debug_is_supported(hba) == true) {
 		tm_tmp.lun = be32_to_cpu(descp->upiu_req.input_param1);
 		tm_tmp.tag = be32_to_cpu(descp->upiu_req.input_param2);
 		tm_tmp.tm_func = (be32_to_cpu(descp->upiu_req.req_header.dword_1) >> 16) & 0xff;
@@ -402,7 +403,7 @@ static void ufs_sprd_vh_check_int_errors(void *data,
 					struct ufs_hba *hba,
 					bool queue_eh_work)
 {
-	if (queue_eh_work && sprd_ufs_debug_is_supported(hba) == TRUE)
+	if (queue_eh_work && sprd_ufs_debug_is_supported(hba) == true)
 		ufshcd_common_trace(hba, UFS_TRACE_INT_ERROR, NULL);
 
 	if (queue_eh_work)
@@ -443,7 +444,7 @@ static void ufs_sprd_vh_send_cmd(void *data,
 		}
 	}
 
-	if (sprd_ufs_debug_is_supported(hba) == TRUE) {
+	if (sprd_ufs_debug_is_supported(hba) == true) {
 		if (!!lrbp->cmd)
 			ufshcd_common_trace(hba, UFS_TRACE_SEND, &lrbp->task_tag);
 		else

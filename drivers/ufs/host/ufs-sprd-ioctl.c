@@ -6,6 +6,8 @@
  *
  */
 
+#include <linux/delay.h>
+#include <scsi/scsi_cmnd.h>
 #include <ufs/ufshcd.h>
 #include "../core/ufshcd-priv.h"
 #include "ufs-sprd.h"
@@ -157,7 +159,7 @@ int sprd_ufs_ioctl_ffu(struct scsi_device *dev, void __user *buf_user)
 		goto out;
 	}
 
-	sprd_ufs->ffu_is_process = TRUE;
+	sprd_ufs->ffu_is_process = true;
 
 	err = sprd_ufs_ffu_send_cmd(dev, idata, buf_ptr);
 	if (err)
@@ -165,7 +167,7 @@ int sprd_ufs_ioctl_ffu(struct scsi_device *dev, void __user *buf_user)
 	else
 		dev_info(hba->dev, "%s: ffu send success\n", __func__);
 
-	sprd_ufs->ffu_is_process = FALSE;
+	sprd_ufs->ffu_is_process = false;
 
 	/*
 	 * To achieve fw update during boot step, new FW is activated

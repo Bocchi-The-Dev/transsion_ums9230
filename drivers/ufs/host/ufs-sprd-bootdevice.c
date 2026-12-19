@@ -155,7 +155,7 @@ static int ufs_life_time_est_typ_a_show(struct seq_file *m, void *v)
 	/* Device Health Descriptor */
 	err = ufshcd_read_desc_param(hba, QUERY_DESC_IDN_HEALTH, 0, 0,
 				     hlth_desc_buf,
-				     hba->desc_size[QUERY_DESC_IDN_HEALTH]);
+				     QUERY_DESC_MAX_SIZE);
 	if (err) {
 		dev_err(hba->dev, "%s: Failed reading health Desc. err = %d\n",
 			__func__, err);
@@ -189,7 +189,7 @@ static int ufs_life_time_est_typ_b_show(struct seq_file *m, void *v)
 	/* Device Health Descriptor */
 	err = ufshcd_read_desc_param(hba, QUERY_DESC_IDN_HEALTH, 0, 0,
 				     hlth_desc_buf,
-				     hba->desc_size[QUERY_DESC_IDN_HEALTH]);
+				     QUERY_DESC_MAX_SIZE);
 	if (err) {
 		dev_err(hba->dev, "%s: Failed reading health Desc. err = %d\n",
 			__func__, err);
@@ -258,7 +258,7 @@ static int pre_eol_info_show(struct seq_file *m, void *v)
 
 	/* Device Health Descriptor */
 	err = ufshcd_read_desc_param(hba, QUERY_DESC_IDN_HEALTH, 0, 0,
-				     hlth_desc_buf, hba->desc_size[QUERY_DESC_IDN_HEALTH]);
+				     hlth_desc_buf, QUERY_DESC_MAX_SIZE);
 	if (err) {
 		dev_err(hba->dev, "%s: Failed reading health Desc. err = %d\n",
 			__func__, err);
@@ -334,7 +334,7 @@ static int ufs_size_show(struct seq_file *m, void *v)
 	/* Device GEOMETRY Descriptor */
 	err = ufshcd_read_desc_param(hba, QUERY_DESC_IDN_GEOMETRY, 0, 0,
 				     geo_desc_buf,
-				     hba->desc_size[QUERY_DESC_IDN_GEOMETRY]);
+				     QUERY_DESC_MAX_SIZE);
 	if (err) {
 		dev_err(hba->dev, "%s: Failed reading health Desc. err = %d\n",
 			__func__, err);
@@ -488,7 +488,7 @@ int sprd_ufs_proc_init(struct ufs_hba *hba)
 	/* Device Health Descriptor */
 	err = ufshcd_read_desc_param(hba, QUERY_DESC_IDN_HEALTH, 0, 0,
 				     hlth_desc_buf,
-				     hba->desc_size[QUERY_DESC_IDN_HEALTH]);
+				     QUERY_DESC_MAX_SIZE);
 	if (err) {
 		dev_err(hba->dev, "%s: Failed reading health Desc. err = %d\n",
 			__func__, err);

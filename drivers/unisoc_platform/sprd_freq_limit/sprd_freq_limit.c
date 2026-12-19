@@ -51,7 +51,16 @@ static unsigned int device_num;
 
 static inline int sprd_get_cluster(int cpu)
 {
-	return parse_perf_domain(cpu, "sprd,freq-domain", "#freq-domain-cells");
+	struct of_phandle_args args;
+	int ret, cluster;
+
+	ret = parse_perf_domain(cpu, "sprd,freq-domain", "#freq-domain-cells", &args);
+	if (ret < 0)
+		return ret;
+
+	cluster = args.args_count ? args.args[0] : 0;
+	of_node_put(args.np);
+	return cluster;
 }
 
 static inline int sprd_get_cluster_num(unsigned int *cluster_num)
@@ -103,7 +112,8 @@ static ssize_t store_##file_name					\
 		return ret;						\
 									\
 	val = clamp_val(val, policy->cpuinfo.min_freq, policy->cpuinfo.max_freq);\
-	idx = cpufreq_table_find_index_al(policy, val);			\
+	idx = cpufreq_table_find_index_al(policy, val,			\
+					  policy->efficiencies_available);\
 	val = policy->freq_table[idx].frequency;			\
 									\
 	if (val == cpu_limit->object##_freq)				\

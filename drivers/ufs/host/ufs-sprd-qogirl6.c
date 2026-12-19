@@ -18,6 +18,8 @@
 #include <linux/rpmb.h>
 #include <linux/reset.h>
 #include <linux/nvmem-consumer.h>
+#include <linux/regulator/consumer.h>
+#include <linux/sched/clock.h>
 
 #include <ufs/ufshcd.h>
 #include "../core/ufshcd-priv.h"

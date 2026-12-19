@@ -319,9 +319,11 @@ static void trace_cpufreq_target(void *data, struct cpufreq_policy *policy,
 			} else {
 
 				if (policy->freq_table_sorted == CPUFREQ_TABLE_SORTED_ASCENDING)
-					idx = cpufreq_table_find_index_al(policy, sprd_mc->scaling_fixed_freq);
+					idx = cpufreq_table_find_index_al(policy, sprd_mc->scaling_fixed_freq,
+									  policy->efficiencies_available);
 				else
-					idx = cpufreq_table_find_index_dl(policy, sprd_mc->scaling_fixed_freq);
+					idx = cpufreq_table_find_index_dl(policy, sprd_mc->scaling_fixed_freq,
+									  policy->efficiencies_available);
 			}
 
 			policy->cached_resolved_idx = idx;
@@ -342,9 +344,11 @@ static void trace_cpufreq_target(void *data, struct cpufreq_policy *policy,
 			} else {
 
 				if (policy->freq_table_sorted == CPUFREQ_TABLE_SORTED_ASCENDING)
-					idx = cpufreq_table_find_index_al(policy, *target_freq);
+					idx = cpufreq_table_find_index_al(policy, *target_freq,
+									  policy->efficiencies_available);
 				else
-					idx = cpufreq_table_find_index_dl(policy, *target_freq);
+					idx = cpufreq_table_find_index_dl(policy, *target_freq,
+									  policy->efficiencies_available);
 			}
 
 			policy->cached_resolved_idx = idx;

@@ -168,7 +168,7 @@ static void mmc_ffu_hw_reset(struct mmc_card *card)
 #endif
 
 	pr_info("%s:(FFU) hw reset\n", mmc_hostname(card->host));
-	mmc_hw_reset(card->host);
+	mmc_hw_reset(card);
 }
 
 static int mmc_ffu_cache_off(struct mmc_card *card)

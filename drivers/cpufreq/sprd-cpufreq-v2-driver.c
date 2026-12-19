@@ -443,6 +443,7 @@ static int sprd_cpufreq_init(struct cpufreq_policy *policy)
 {
 	struct cluster_info *cluster;
 	u64 freq = 0;
+	struct of_phandle_args args;
 	int ret;
 
 	cluster = pclusters + sprd_cluster_info(policy->cpu);
@@ -456,11 +457,12 @@ static int sprd_cpufreq_init(struct cpufreq_policy *policy)
 	/* CPUs in the same cluster share same clock and power domain */
 	ret = of_perf_domain_get_sharing_cpumask(policy->cpu, "sprd,freq-domain",
 						 "#freq-domain-cells",
-						 policy->cpus);
+						 policy->cpus, &args);
 	if (ret < 0) {
 		pr_err("cpufreq cluster cpumask error");
 		goto unlock_ret;
 	}
+	of_node_put(args.np);
 	cpumask_copy(&cluster->cpus, policy->cpus);
 
 	/* init other cpu policy link in same cluster */

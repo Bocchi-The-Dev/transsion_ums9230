@@ -567,7 +567,11 @@ static void gicd_regs_value_dump(int cpu)
 static void sprd_unwind_backtrace_dump(int cpu)
 {
 	int i;
+#if IS_ENABLED(CONFIG_ARM64)
+	struct unwind_state frame;
+#else
 	struct stackframe frame;
+#endif
 	struct pt_regs *pregs = &cpu_context[cpu];
 	unsigned long sp;
 

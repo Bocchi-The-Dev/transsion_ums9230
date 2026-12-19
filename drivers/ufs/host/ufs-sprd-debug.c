@@ -12,6 +12,7 @@
 #include <linux/proc_fs.h>
 #include <linux/panic_notifier.h>
 #include <linux/sched/clock.h>
+#include <scsi/scsi_cmnd.h>
 #include <../drivers/unisoc_platform/sysdump/unisoc_sysdump.h>
 
 #include <ufs/ufs.h>
@@ -232,7 +233,7 @@ void ufshcd_common_trace(struct ufs_hba *hba, enum ufs_event_list event, void *d
 	spin_unlock_irqrestore(&ufs_debug_dump, flags);
 
 	uei[idx].event = event;
-	uei[idx].cpu = current->cpu;
+	uei[idx].cpu = task_cpu(current);
 	uei[idx].pid = current->pid;
 	uei[idx].time = local_clock();
 	uei[idx].jiffies = jiffies;
@@ -1046,7 +1047,7 @@ static enum scsi_timeout_action ufs_sprd_eh_timed_out(struct scsi_cmnd *scmd)
 	ufs_sprd_print_gic_reg(hba);
 	ufs_sprd_update_err_cnt(hba, 0, UFS_SCSI_TIMEOUT);
 
-	if (sprd_ufs_debug_is_supported(hba) == TRUE)
+	if (sprd_ufs_debug_is_supported(hba) == true)
 		ufshcd_common_trace(hba, UFS_TRECE_SCSI_TIME_OUT, &tag);
 
 	ufshcd_vops_dbg_register_dump(hba);

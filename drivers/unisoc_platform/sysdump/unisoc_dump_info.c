@@ -50,6 +50,7 @@
 #include "sysdump.h"
 #include <linux/module.h>
 #include <linux/sched.h>
+#include <linux/sched/cputime.h>
 #include "../../../kernel/sched/sched.h"
 
 
@@ -849,7 +850,7 @@ void unisoc_dump_stack_reg(int cpu, struct pt_regs *pregs)
 #endif
 	SEQ_printf(unisoc_sr_seq_buf, "callstack:\n");
 #ifdef CONFIG_ARM64
-	SEQ_printf(unisoc_sr_seq_buf, "[<%08lx>] (%pS)\n", pregs->pc, (void *)pregs->pc);
+	SEQ_printf(unisoc_sr_seq_buf, "[<%08llx>] (%pS)\n", pregs->pc, (void *)pregs->pc);
 #else
 	SEQ_printf(unisoc_sr_seq_buf, "[<%08lx>] (%pS)\n", frame.pc, (void *)frame.pc);
 #endif
