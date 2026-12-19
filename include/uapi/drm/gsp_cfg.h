@@ -8,7 +8,9 @@
 
 #include <linux/types.h>
 #include <asm/ioctl.h>
+#ifndef __KERNEL__
 #include <stdbool.h>
+#endif
 #include "drm.h"
 
 /* define ioctl code for gsp */
