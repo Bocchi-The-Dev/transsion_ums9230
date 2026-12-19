@@ -1346,11 +1346,15 @@ if [ -d "$TRANSSION_CAM_DIR/core/isp2.6" ]; then
   sed -i '/ISP_DIR := cam_sys/d' "$MODULES_DIR/common/camera/core/Kbuild"
 
   # Include <linux/sprd_dmabuf.h> + <linux/fcntl.h> for 5.15 sprd_dmabuf prototypes and O_RDWR|O_CLOEXEC
+  # Also fix silent ioctl drops in isp2.6/src/cam_core.c + cam_ioctl.c when Android 13 HALs pass
+  # trailing fields in SPRD_IMG_IO_START_CAPTURE (nr 27) or SPRD_IMG_IO_SET_FUNCTION_MODE (nr 49).
   python3 - "$MODULES_DIR/common/camera/core/isp2.6/inc/cam_kernel_adapt.h" \
             "$MODULES_DIR/common/camera/core/isp2.6/src/cam_porting.c" \
-            "$MODULES_DIR/common/camera/interface/cam_sys/sprd_cpp.h" <<'PYEOF'
+            "$MODULES_DIR/common/camera/interface/cam_sys/sprd_cpp.h" \
+            "$MODULES_DIR/common/camera/core/isp2.6/src/cam_ioctl.c" \
+            "$MODULES_DIR/common/camera/core/isp2.6/src/cam_core.c" <<'PYEOF'
 import sys
-p_adapt, p_port, p_cpp = sys.argv[1], sys.argv[2], sys.argv[3]
+p_adapt, p_port, p_cpp, p_ioctl, p_core = sys.argv[1:6]
 
 s = open(p_adapt, "r").read().replace("\r\n", "\n")
 assert "#include <uapi/linux/sprd_dmabuf.h>" in s, "cam_kernel_adapt.h mismatch"
@@ -1393,6 +1397,123 @@ if old_addr in c:
     c = c.replace(old_addr, new_addr, 1)
     open(p_cpp, "w").write(c)
     print("Aligned struct sprd_cpp_addr to X6525 5.4 ABI in interface/cam_sys/sprd_cpp.h")
+
+# Add size-safe function_mode helper to cam_ioctl.c (handles shorter/longer trailing-field HAL structs)
+ci = open(p_ioctl, "r").read().replace("\r\n", "\n")
+if "camioctl_function_mode_set_sz(" not in ci:
+    old_fm_hdr = "static int camioctl_function_mode_set(struct camera_module *module,\n\t\tunsigned long arg)\n{"
+    assert old_fm_hdr in ci, "cam_ioctl.c camioctl_function_mode_set anchor mismatch"
+    fm_sz_fn = """static int camioctl_function_mode_set_sz(struct camera_module *module,
+\t\tunsigned long arg, size_t user_sz)
+{
+\tstruct sprd_img_function_mode kparam;
+\tstruct cam_hw_info *hw = module->grp->hw_info;
+\tsize_t csz = min_t(size_t, user_sz, sizeof(kparam));
+
+\tmemset(&kparam, 0, sizeof(kparam));
+\tif (copy_from_user(&kparam, (void __user *)arg, csz)) {
+\t\tpr_err("fail to copy from user\\n");
+\t\treturn -EFAULT;
+\t}
+
+\tmodule->cam_uinfo.is_4in1 = kparam.need_4in1;
+\tmodule->cam_uinfo.is_dual = kparam.dual_cam;
+\tmodule->cam_uinfo.is_raw_alg = kparam.is_raw_alg;
+\tmodule->cam_uinfo.param_frame_sync = kparam.param_frame_sync;
+\tmodule->cam_uinfo.raw_alg_type = kparam.raw_alg_type;
+\tmodule->cam_uinfo.fdr_cap_pre_num = kparam.fdr_preview_captured_num;
+\tmodule->cam_uinfo.zoom_conflict_with_ltm = kparam.zoom_conflict_with_ltm;
+\tmodule->cam_uinfo.need_dcam_raw = kparam.need_dcam_raw;
+\tmodule->cam_uinfo.virtualsensor = kparam.virtualsensor;
+\tmodule->master_flag = kparam.master_flag;
+\tmodule->cam_uinfo.ipg_skip_first_frm = kparam.ipg_skip_first_frm;
+
+\tmodule->cam_uinfo.is_rgb_ltm = hw->ip_isp->rgb_ltm_support;
+\tmodule->cam_uinfo.is_yuv_ltm = hw->ip_isp->yuv_ltm_support;
+\tmodule->cam_uinfo.is_rgb_gtm = hw->ip_isp->rgb_gtm_support;
+\tif (g_pyr_dec_offline_bypass || module->channel[CAM_CH_CAP].ch_uinfo.is_high_fps
+\t\t|| module->cam_uinfo.sn_size.w > DCAM_64M_WIDTH)
+\t\tmodule->cam_uinfo.is_pyr_dec = 0;
+\telse
+\t\tmodule->cam_uinfo.is_pyr_dec = hw->ip_isp->pyr_dec_support;
+\tmodule->cam_uinfo.need_nonzsl_cap_statis = 0;
+
+\tpr_info("4in1:[%d], rgb_ltm[%d], yuv_ltm[%d], gtm[%d], dual[%d], dec %d, raw_alg_type:%d, zoom_conflict_with_ltm %d,"
+\t\t" %d. dcam_raw %d, param_frame_sync:%d,virtualsensor %d, master_flag:%d, ipg_skip_first_frm %d\\n",
+\t\tmodule->cam_uinfo.is_4in1, module->cam_uinfo.is_rgb_ltm,
+\t\tmodule->cam_uinfo.is_yuv_ltm, module->cam_uinfo.is_rgb_gtm,
+\t\tmodule->cam_uinfo.is_dual, module->cam_uinfo.is_pyr_dec,
+\t\tmodule->cam_uinfo.raw_alg_type,
+\t\tmodule->cam_uinfo.zoom_conflict_with_ltm,
+\t\tmodule->cam_uinfo.is_raw_alg,
+\t\tmodule->cam_uinfo.need_dcam_raw,
+\t\tmodule->cam_uinfo.param_frame_sync,
+\t\tmodule->cam_uinfo.virtualsensor,
+\t\tmodule->master_flag, module->cam_uinfo.ipg_skip_first_frm);
+\treturn 0;
+}
+
+"""
+    ci = ci.replace(old_fm_hdr, fm_sz_fn + old_fm_hdr, 1)
+    open(p_ioctl, "w").write(ci)
+    print("Patched cam_ioctl.c: added camioctl_function_mode_set_sz() for trailing-field ABI compat")
+
+# Allow trailing-field size-compatible dispatch for START_CAPTURE & SET_FUNCTION_MODE in cam_core.c,
+# and upgrade any other ioctl mismatch from silent pr_debug() to pr_warn_ratelimited().
+cc = open(p_core, "r").read().replace("\r\n", "\n")
+if "compat-size ioctl" not in cc:
+    old_chk = (
+        "\tioctl_cmd_p = &ioctl_cmds_table[nr];\n"
+        "\tif (unlikely((ioctl_cmd_p->cmd != cmd) ||\n"
+        "\t\t\t(ioctl_cmd_p->cmd_proc == NULL))) {\n"
+        "\t\tpr_debug(\"unsupported cmd_k: 0x%x, cmd_u: 0x%x, nr: %d\\n\",\n"
+        "\t\t\tioctl_cmd_p->cmd, cmd, nr);\n"
+        "\t\treturn 0;\n"
+        "\t}"
+    )
+    new_chk = (
+        "\tioctl_cmd_p = &ioctl_cmds_table[nr];\n"
+        "\tif (unlikely((ioctl_cmd_p->cmd != cmd) ||\n"
+        "\t\t\t(ioctl_cmd_p->cmd_proc == NULL))) {\n"
+        "\t\tbool compat_size_ok = false;\n"
+        "\n"
+        "\t\tif (ioctl_cmd_p->cmd_proc != NULL &&\n"
+        "\t\t    _IOC_TYPE(cmd) == _IOC_TYPE(ioctl_cmd_p->cmd) &&\n"
+        "\t\t    _IOC_DIR(cmd) == _IOC_DIR(ioctl_cmd_p->cmd)) {\n"
+        "\t\t\tif (nr == _IOC_NR(SPRD_IMG_IO_START_CAPTURE) &&\n"
+        "\t\t\t    _IOC_SIZE(cmd) >= sizeof(struct sprd_img_capture_param)) {\n"
+        "\t\t\t\tcompat_size_ok = true;\n"
+        "\t\t\t} else if (nr == _IOC_NR(SPRD_IMG_IO_SET_FUNCTION_MODE) &&\n"
+        "\t\t\t\t   _IOC_SIZE(cmd) >= offsetof(struct sprd_img_function_mode, ipg_skip_first_frm)) {\n"
+        "\t\t\t\tcompat_size_ok = true;\n"
+        "\t\t\t}\n"
+        "\t\t}\n"
+        "\t\tif (!compat_size_ok) {\n"
+        "\t\t\tpr_warn_ratelimited(\"unsupported cmd_k: 0x%x(sz=%u), cmd_u: 0x%x(sz=%u), nr: %d\\n\",\n"
+        "\t\t\t\tioctl_cmd_p->cmd, _IOC_SIZE(ioctl_cmd_p->cmd),\n"
+        "\t\t\t\tcmd, _IOC_SIZE(cmd), nr);\n"
+        "\t\t\treturn 0;\n"
+        "\t\t}\n"
+        "\t\tpr_info_once(\"compat-size ioctl nr=%d cmd_k=0x%x(sz=%u) cmd_u=0x%x(sz=%u)\\n\",\n"
+        "\t\t\tnr, ioctl_cmd_p->cmd, _IOC_SIZE(ioctl_cmd_p->cmd),\n"
+        "\t\t\tcmd, _IOC_SIZE(cmd));\n"
+        "\t}"
+    )
+    assert old_chk in cc, "cam_core.c ioctl cmd check mismatch"
+    cc = cc.replace(old_chk, new_chk, 1)
+
+    old_call = "\t\tret = ioctl_cmd_p->cmd_proc(module, arg);"
+    new_call = (
+        "\t\tif (unlikely(nr == _IOC_NR(SPRD_IMG_IO_SET_FUNCTION_MODE) &&\n"
+        "\t\t\t     ioctl_cmd_p->cmd != cmd))\n"
+        "\t\t\tret = camioctl_function_mode_set_sz(module, arg, _IOC_SIZE(cmd));\n"
+        "\t\telse\n"
+        "\t\t\tret = ioctl_cmd_p->cmd_proc(module, arg);"
+    )
+    assert cc.count(old_call) == 1, f"cam_core.c cmd_proc call count={cc.count(old_call)}"
+    cc = cc.replace(old_call, new_call, 1)
+    open(p_core, "w").write(cc)
+    print("Patched cam_core.c: compat-size START_CAPTURE/SET_FUNCTION_MODE dispatch + warn on cmd mismatch")
 PYEOF
 fi
 
@@ -1400,25 +1521,38 @@ CAM_SENSOR_DIR="$MODULES_DIR/common/camera/sensor"
 if [ -d "$CAM_SENSOR_DIR" ]; then
   sed -i '/hardware_info\.h/d' "$CAM_SENSOR_DIR/sprd_sensor_core.c" || true
   sed -i '/get_hardware_info_data(/d' "$CAM_SENSOR_DIR/sprd_sensor_core.c" || true
-  # Guard against Realme's shifted enum if stock sensor overlay wasn't present
+  # Align enum sprd_sensor_vdd_e to X6525 Android 13 HAL (3300MV=0, 1800MV=6, 1000MV=11, CLOSED=12)
   python3 - "$CAM_SENSOR_DIR/sprd_sensor_core.h" "$CAM_SENSOR_DIR/sprd_sensor_core.c" <<'PYEOF'
 import sys
 p_h, p_c = sys.argv[1], sys.argv[2]
 
-sh = open(p_h, "r").read()
+sh = open(p_h, "r").read().replace("\r\n", "\n")
+changed_h = False
 old_enum = "\tSPRD_SENSOR_VDD_3800MV = 0,\n\tSPRD_SENSOR_VDD_3300MV,"
 new_enum = "\tSPRD_SENSOR_VDD_3300MV = 0,"
 if old_enum in sh:
     sh = sh.replace(old_enum, new_enum, 1)
+    changed_h = True
+old_1050 = "\tSPRD_SENSOR_VDD_1050MV,\n"
+if old_1050 in sh:
+    sh = sh.replace(old_1050, "", 1)
+    changed_h = True
+if changed_h:
     open(p_h, "w").write(sh)
-    print("Patched sprd_sensor_core.h: aligned enum sprd_sensor_vdd_e (3300MV=0, 1800MV=6, CLOSED=12)")
+    print("Patched sprd_sensor_core.h: aligned enum sprd_sensor_vdd_e (3300MV=0, 1800MV=6, 1000MV=11, CLOSED=12)")
 
-sc = open(p_c, "r").read()
-old_case = "\tcase SPRD_SENSOR_VDD_3800MV:\n\t\tvolt_value = SPRD_SENSOR_VDD_3800MV_VAL;\n\t\tbreak;\n"
-if old_case in sc:
-    sc = sc.replace(old_case, "", 1)
+sc = open(p_c, "r").read().replace("\r\n", "\n")
+changed_c = False
+for case_blk in (
+    "\tcase SPRD_SENSOR_VDD_3800MV:\n\t\tvolt_value = SPRD_SENSOR_VDD_3800MV_VAL;\n\t\tbreak;\n",
+    "\tcase SPRD_SENSOR_VDD_1050MV:\n\t\tvolt_value = SPRD_SENSOR_VDD_1050MV_VAL;\n\t\tbreak;\n",
+):
+    if case_blk in sc:
+        sc = sc.replace(case_blk, "", 1)
+        changed_c = True
+if changed_c:
     open(p_c, "w").write(sc)
-    print("Patched sprd_sensor_core.c: removed shifted SPRD_SENSOR_VDD_3800MV case")
+    print("Patched sprd_sensor_core.c: removed shifted 3800MV/1050MV switch cases")
 PYEOF
 fi
 
@@ -2595,18 +2729,47 @@ if "#define GENERAL_SPK_MODE 10" in s:
 old_pulse = (
     "\tspin_lock_irqsave(lock, flags);\n"
     "\tfor (i = 1; i < mode; i++) {\n"
+    "\t\tgpio_set_value(gpio, EN_LEVEL);\n"
+    "\t\tudelay(2);\n"
+    "\t\tgpio_set_value(gpio, !EN_LEVEL);\n"
+    "\t\tudelay(2);\n"
+    "\t}\n"
 )
 new_pulse = (
     "\tspin_lock_irqsave(lock, flags);\n"
-    "\t/* X6525_AUDIO_MAX_VOL: ensure clean LOW->HIGH start so mode=13 latches full gain */\n"
+    "\t/* X6525_AUDIO_MAX_VOL: stock Transsion 10 us 1-wire pulse timing + clean LOW->HIGH start */\n"
     "\tif (gpio_get_value(gpio) == EN_LEVEL) {\n"
     "\t\tgpio_set_value(gpio, !EN_LEVEL);\n"
     "\t\tudelay(500);\n"
     "\t}\n"
     "\tfor (i = 1; i < mode; i++) {\n"
+    "\t\tgpio_set_value(gpio, EN_LEVEL);\n"
+    "\t\tudelay(10);\n"
+    "\t\tgpio_set_value(gpio, !EN_LEVEL);\n"
+    "\t\tudelay(10);\n"
+    "\t}\n"
 )
 assert old_pulse in s, "sprd-asoc-card-utils-hook.c hook_gpio_pulse_control mismatch"
 s = s.replace(old_pulse, new_pulse, 1)
+
+old_off = (
+    "\tif (!on) {\n"
+    "\t\tgpio_set_value(gpio, !EN_LEVEL);\n"
+    "\t\t/* aviod pulses less than 1ms */\n"
+    "\t\tmsleep(2);\n"
+    "\t\treturn HOOK_OK;\n"
+    "\t}\n"
+)
+new_off = (
+    "\tif (!on) {\n"
+    "\t\tgpio_set_value(gpio, !EN_LEVEL);\n"
+    "\t\t/* stock Transsion 5ms PA shutdown settle */\n"
+    "\t\tmsleep(5);\n"
+    "\t\treturn HOOK_OK;\n"
+    "\t}\n"
+)
+assert old_off in s, "sprd-asoc-card-utils-hook.c hook_general_spk off delay mismatch"
+s = s.replace(old_off, new_off, 1)
 
 old_init = '\t{"general_speaker", hook_general_spk, EN_LEVEL},\n'
 new_init = '\t{"general_speaker", hook_general_spk, !EN_LEVEL},\n'
@@ -2614,7 +2777,7 @@ assert old_init in s, "sprd-asoc-card-utils-hook.c ext_hook_arr general_speaker 
 s = s.replace(old_init, new_init, 1)
 
 open(p, "w").write(s)
-print("Patched sprd-asoc-card-utils-hook.c: GENERAL_SPK_MODE=16 + GPIOF_INIT_LOW + pre-pulse LOW reset")
+print("Patched sprd-asoc-card-utils-hook.c: GENERAL_SPK_MODE=16 + stock 10us/5ms PA timing + GPIOF_INIT_LOW")
 PYEOF
 fi
 
@@ -3330,6 +3493,8 @@ static bool gpu_oc_enabled;
 static unsigned int gpu_oc_max_khz = 900000;
 static unsigned int gpu_oc_fallback;
 static unsigned int gpu_oc_fail_streak;
+static int gpu_oc_last_err;
+static unsigned int gpu_oc_last_dbg;
 static bool gpu_oc_thermal_capped;
 
 static void mali_sync_gpll_rate_khz(void)
@@ -3345,6 +3510,7 @@ static void mali_sync_gpll_rate_khz(void)
 
 static void mali_note_gpll_result(int ret)
 {
+\tWRITE_ONCE(gpu_oc_last_err, ret);
 \tif (ret == 0) {
 \t\tgpu_oc_fail_streak = 0;
 \t\treturn;
@@ -3354,8 +3520,8 @@ static void mali_note_gpll_result(int ret)
 \tif (gpu_oc_fail_streak >= 3 && !READ_ONCE(gpu_oc_fallback)) {
 \t\tWRITE_ONCE(gpu_oc_fallback, 1);
 \t\tWRITE_ONCE(gpu_oc_max_khz, 850000);
-\t\tpr_warn("mali: %u consecutive GPLL OC failures; latching fallback to 850000 kHz\\n",
-\t\t\tgpu_oc_fail_streak);
+\t\tpr_warn("mali: %u consecutive GPLL OC failures (last=%d dbg=0x%x); latching fallback to 850000 kHz\\n",
+\t\t\tgpu_oc_fail_streak, ret, READ_ONCE(gpu_oc_last_dbg));
 \t}
 }
 
@@ -3419,41 +3585,65 @@ static int mali_park_and_set_gpll(u32 target_khz, int *park_slot_out)
 \t\thave_gpll_sel = true;
 \t}
 
-\tregmap_update_bits(gpu_dvfs_ctx.dvfs_index_cfg.regmap_ptr,
-\t\t\t   gpu_dvfs_ctx.dvfs_index_cfg.args[0],
-\t\t\t   gpu_dvfs_ctx.dvfs_index_cfg.args[1],
-\t\t\t   park_idx);
+\t/* Fast path: if GPU core is already off GPLL (e.g. TWPLL/LPLL 384..768 MHz) and not busy,
+\t * retune GPLL directly without forcing an unnecessary 0.70V -> 0.80V parking ramp. */
+\tif (!regmap_read(gpu_dvfs_ctx.gpu_dvfs_apb_base_ptr,
+\t\t\t REG_GPU_DVFS_APB_RF_GPU_DVFS_STATE_DBG,
+\t\t\t &st_dbg))
+\t\tlast_busy = !!(st_dbg & MASK_GPU_DVFS_APB_RF_GPU_TOP_DVFS_BUSY);
+\tif (!regmap_read(gpu_dvfs_ctx.gpu_dvfs_apb_base_ptr,
+\t\t\t REG_GPU_DVFS_APB_RF_GPU_DVFS_CGM_CFG_DBG,
+\t\t\t &cgm_dbg)) {
+\t\tcur_sel = (cgm_dbg & MASK_GPU_DVFS_APB_RF_CGM_GPU_CORE_SEL_DVFS) >> 12;
+\t\thave_cur_sel = true;
+\t}
+\tif (!last_busy && have_cur_sel && have_gpll_sel && cur_sel != gpll_sel) {
+\t\tparked = true;
+\t} else {
+\t\tregmap_update_bits(gpu_dvfs_ctx.dvfs_index_cfg.regmap_ptr,
+\t\t\t\t   gpu_dvfs_ctx.dvfs_index_cfg.args[0],
+\t\t\t\t   gpu_dvfs_ctx.dvfs_index_cfg.args[1],
+\t\t\t\t   park_idx);
 
-\t/* Wait for HW DVFS mux + Top-DVFS voltage handshake to settle off GPLL */
-\tfor (tries = 0; tries < 50; tries++) {
-\t\tbool busy = false;
+\t\t/* Wait up to 2 ms for HW DVFS mux + SC2730 Top-DVFS handshake to settle off GPLL */
+\t\tfor (tries = 0; tries < 200; tries++) {
+\t\t\tbool busy = false;
 
-\t\thave_cur_sel = false;
-\t\tudelay(10);
-\t\tif (!regmap_read(gpu_dvfs_ctx.gpu_dvfs_apb_base_ptr,
-\t\t\t\t REG_GPU_DVFS_APB_RF_GPU_DVFS_STATE_DBG,
-\t\t\t\t &st_dbg))
-\t\t\tbusy = !!(st_dbg & MASK_GPU_DVFS_APB_RF_GPU_TOP_DVFS_BUSY);
-\t\tlast_busy = busy;
-\t\tif (!regmap_read(gpu_dvfs_ctx.gpu_dvfs_apb_base_ptr,
-\t\t\t\t REG_GPU_DVFS_APB_RF_GPU_DVFS_CGM_CFG_DBG,
-\t\t\t\t &cgm_dbg)) {
-\t\t\tcur_sel = (cgm_dbg & MASK_GPU_DVFS_APB_RF_CGM_GPU_CORE_SEL_DVFS) >> 12;
-\t\t\thave_cur_sel = true;
-\t\t}
+\t\t\thave_cur_sel = false;
+\t\t\tudelay(10);
+\t\t\tif (!regmap_read(gpu_dvfs_ctx.gpu_dvfs_apb_base_ptr,
+\t\t\t\t\t REG_GPU_DVFS_APB_RF_GPU_DVFS_STATE_DBG,
+\t\t\t\t\t &st_dbg))
+\t\t\t\tbusy = !!(st_dbg & MASK_GPU_DVFS_APB_RF_GPU_TOP_DVFS_BUSY);
+\t\t\tlast_busy = busy;
+\t\t\tif (!regmap_read(gpu_dvfs_ctx.gpu_dvfs_apb_base_ptr,
+\t\t\t\t\t REG_GPU_DVFS_APB_RF_GPU_DVFS_CGM_CFG_DBG,
+\t\t\t\t\t &cgm_dbg)) {
+\t\t\t\tcur_sel = (cgm_dbg & MASK_GPU_DVFS_APB_RF_CGM_GPU_CORE_SEL_DVFS) >> 12;
+\t\t\t\thave_cur_sel = true;
+\t\t\t}
 
-\t\tif (!busy && have_cur_sel &&
-\t\t    ((have_park_sel && cur_sel == park_sel) ||
-\t\t     (!have_park_sel && have_gpll_sel && cur_sel != gpll_sel))) {
-\t\t\tparked = true;
-\t\t\tbreak;
+\t\t\tif (!busy && have_cur_sel &&
+\t\t\t    ((have_park_sel && cur_sel == park_sel) ||
+\t\t\t     (have_gpll_sel && cur_sel != gpll_sel))) {
+\t\t\t\tparked = true;
+\t\t\t\tbreak;
+\t\t\t}
 \t\t}
 \t}
 
+\tWRITE_ONCE(gpu_oc_last_dbg,
+\t\t   (st_dbg & 0xffff0000U) |
+\t\t   ((last_busy ? 1U : 0U) << 15) |
+\t\t   ((have_cur_sel ? 1U : 0U) << 14) |
+\t\t   ((cur_sel & 0x7U) << 8) |
+\t\t   ((gpll_sel & 0x7U) << 4) |
+\t\t   (park_sel & 0x7U));
+
 \tif (!parked && (last_busy || !have_cur_sel ||
 \t\t\t(have_gpll_sel && cur_sel == gpll_sel))) {
-\t\tpr_err("mali: hw dvfs park timed out (sel=%u have_sel=%d busy=%d st=0x%x) after 500us, aborting gpll retune\\n",
-\t\t       cur_sel, have_cur_sel ? 1 : 0, last_busy ? 1 : 0, st_dbg);
+\t\tpr_err("mali: hw dvfs park timed out (sel=%u gpll=%u park=%u busy=%d st=0x%x) after 2ms, aborting gpll retune\\n",
+\t\t       cur_sel, gpll_sel, park_sel, last_busy ? 1 : 0, st_dbg);
 \t\tmali_note_gpll_result(-ETIMEDOUT);
 \t\treturn -ETIMEDOUT;
 \t}
@@ -3531,6 +3721,8 @@ static const struct kernel_param_ops gpu_oc_max_khz_param_ops = {
 };
 module_param_cb(gpu_oc_max_khz, &gpu_oc_max_khz_param_ops, &gpu_oc_max_khz, 0644);
 module_param(gpu_oc_fallback, uint, 0444);
+module_param(gpu_oc_last_err, int, 0444);
+module_param(gpu_oc_last_dbg, uint, 0444);
 
 #ifdef CONFIG_PULSECORE
 static int mali_pc_gpu_oc_set(u32 khz, void *data)
@@ -3742,6 +3934,26 @@ static void mali_platform_term(struct kbase_device *kbdev)
 \t}
 
 \treturn 0;""",
+    ),
+    (
+        "kbase_platform_modify_target_freq sync devfreq cur_freq with effective OC cap",
+        """\tif (1 == modify_flag)
+\t{
+\t\tprintk(KERN_INFO "GPU_DVFS %s gpu_boost_level:%d gpu_boost_level2:%d min_freq=%dMHz max_freq=%dMHz target_freq=%ldMHz \\n",
+\t\t\t__func__, gpu_boost_level, gpu_boost_level2, freq_min->freq / FREQ_KHZ, freq_max->freq / FREQ_KHZ, *target_freq / (FREQ_KHZ * FREQ_KHZ));
+\t}""",
+        """\tif (1 == modify_flag)
+\t{
+\t\tprintk(KERN_INFO "GPU_DVFS %s gpu_boost_level:%d gpu_boost_level2:%d min_freq=%dMHz max_freq=%dMHz target_freq=%ldMHz \\n",
+\t\t\t__func__, gpu_boost_level, gpu_boost_level2, freq_min->freq / FREQ_KHZ, freq_max->freq / FREQ_KHZ, *target_freq / (FREQ_KHZ * FREQ_KHZ));
+\t}
+
+\tif (gpu_oc_enabled) {
+\t\tunsigned long eff_max_hz = (unsigned long)mali_get_effective_max_khz() * FREQ_KHZ;
+
+\t\tif (*target_freq > eff_max_hz)
+\t\t\t*target_freq = eff_max_hz;
+\t}""",
     ),
 ]
 

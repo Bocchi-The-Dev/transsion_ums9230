@@ -289,6 +289,8 @@
 };
 
 &vsp {
+	/* Match stock Transsion X6525/X6528/M5A VSP HAL (SHARKL5Pro = 19, not SHARKL6 = 20) */
+	sprd,video_ip_version = <19>;
 	status = "okay";
 };
 
@@ -305,6 +307,8 @@
 };
 
 &iommu_jpg {
+	/* Match stock Transsion X6525 512 MB JPG IOVA window */
+	iova-size = <0x20000000>;
 	status = "okay";
 };
 
