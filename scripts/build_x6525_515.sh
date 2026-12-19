@@ -3939,12 +3939,12 @@ static void mali_platform_term(struct kbase_device *kbdev)
         "kbase_platform_modify_target_freq sync devfreq cur_freq with effective OC cap",
         """\tif (1 == modify_flag)
 \t{
-\t\tprintk(KERN_INFO "GPU_DVFS %s gpu_boost_level:%d gpu_boost_level2:%d min_freq=%dMHz max_freq=%dMHz target_freq=%ldMHz \\n",
+\t\tpr_debug("GPU_DVFS %s gpu_boost_level:%d gpu_boost_level2:%d min_freq=%dMHz max_freq=%dMHz target_freq=%ldMHz \\n",
 \t\t\t__func__, gpu_boost_level, gpu_boost_level2, freq_min->freq / FREQ_KHZ, freq_max->freq / FREQ_KHZ, *target_freq / (FREQ_KHZ * FREQ_KHZ));
 \t}""",
         """\tif (1 == modify_flag)
 \t{
-\t\tprintk(KERN_INFO "GPU_DVFS %s gpu_boost_level:%d gpu_boost_level2:%d min_freq=%dMHz max_freq=%dMHz target_freq=%ldMHz \\n",
+\t\tpr_debug("GPU_DVFS %s gpu_boost_level:%d gpu_boost_level2:%d min_freq=%dMHz max_freq=%dMHz target_freq=%ldMHz \\n",
 \t\t\t__func__, gpu_boost_level, gpu_boost_level2, freq_min->freq / FREQ_KHZ, freq_max->freq / FREQ_KHZ, *target_freq / (FREQ_KHZ * FREQ_KHZ));
 \t}
 
