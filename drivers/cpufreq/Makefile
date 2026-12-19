@@ -96,6 +96,10 @@ obj-$(CONFIG_ARM_TEGRA186_CPUFREQ)	+= tegra186-cpufreq.o
 obj-$(CONFIG_ARM_TEGRA194_CPUFREQ)	+= tegra194-cpufreq.o
 obj-$(CONFIG_ARM_TI_CPUFREQ)		+= ti-cpufreq.o
 obj-$(CONFIG_ARM_VEXPRESS_SPC_CPUFREQ)	+= vexpress-spc-cpufreq.o
+obj-$(CONFIG_ARM_SPRD_CPUFREQ_V2)	+= sprd-cpufreq-v2.o
+sprd-cpufreq-v2-objs := sprd-cpufreq-v2-driver.o sprd-cpufreq-v2-debug.o
+obj-$(CONFIG_ARM_SPRD_SW_CPUFREQ)	+= sprd-swcpufreq.o
+sprd-swcpufreq-objs := sprd-cpufreqsw.o sprd-cpufreq-common.o
 
 
 ##################################################################################

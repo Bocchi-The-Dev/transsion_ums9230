@@ -134,6 +134,13 @@ config USB_MUSB_POLARFIRE_SOC
 	  This support is also available as a module.  If so, the module
 	  will be called mpfs.
 
+config USB_MUSB_SPRD
+	tristate 'SPRD platforms'
+	help
+	  Enable this to support the SPRD MUSB that is part of gadget. This driver
+	  takes care of all the usb driver functionality, normally paired with
+	  DesignWare MUSB20 (DRD) Controller.
+
 comment "MUSB DMA mode"
 
 config MUSB_PIO_ONLY
@@ -178,6 +185,42 @@ config USB_TUSB_OMAP_DMA
 	depends on ARCH_OMAP
 	help
 	  Enable DMA transfers on TUSB 6010 when OMAP DMA is available.
+
+config USB_SPRD_DMA
+	tristate 'USE DMA MODE SPRD'
+	depends on USB_MUSB_SPRD
+	help
+	  Enable this to support the SPRD USB DMA mode that is part of gadget.
+
+config MUSB_SPRD_LOWPOWER
+	bool 'MUSB LOWPOWER FUNCTION'
+	depends on USB_MUSB_SPRD
+	help
+	  Enable this to support the SPRD MUSB LOWPOWER function.
+
+config USB_SPRD_DMA_V3
+	bool 'DMA VERSION V3'
+	depends on USB_SPRD_DMA
+	help
+	  Enable this to support the SPRD USB DMA mode V3 version.
+
+config USB_SPRD_ADAPTIVE
+	bool 'USB ADAPTIVE MODE'
+	depends on USB_SPRD_DMA
+	help
+	  Enable this to support the SPRD USB ADAPTIVE mode.
+
+config USB_SPRD_OFFLOAD
+	bool 'USB OFFLOAD MODE'
+	depends on USB_SPRD_DMA
+	help
+	  Enable this to support the SPRD USB OFFLOAD mode.
+
+config USB_SPRD_LINKFIFO
+	bool 'USB LINKFIFO MODE'
+	depends on USB_SPRD_DMA
+	help
+	  Enable this to support the SPRD LINKFIFO mode.
 
 endif # !MUSB_PIO_ONLY
 

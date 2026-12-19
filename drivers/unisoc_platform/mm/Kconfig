@@ -1,0 +1,10 @@
+# SPDX-License-Identifier: GPL-2.0-only
+#
+# unisoc memory management vendor hook
+#
+menu "Unisoc Memory Management Vendor Hook"
+
+source "drivers/unisoc_platform/mm/emem/Kconfig"
+source "drivers/unisoc_platform/mm/reclaim/Kconfig"
+
+endmenu

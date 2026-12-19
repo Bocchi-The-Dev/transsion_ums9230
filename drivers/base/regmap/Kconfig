@@ -65,3 +65,9 @@ config REGMAP_I3C
 config REGMAP_SPI_AVMM
 	tristate
 	depends on SPI
+
+config REGMAP_HOOK
+	tristate "Unisoc regmap hook"
+	depends on REGMAP_MMIO
+	help
+	  Say Y or M here to enable Unisoc regmap MMIO update_bits hook.

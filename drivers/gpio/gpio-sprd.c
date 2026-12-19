@@ -54,6 +54,11 @@ static void sprd_gpio_update(struct gpio_chip *chip, unsigned int offset,
 	unsigned long flags;
 	u32 tmp;
 
+	if (offset > SPRD_GPIO_NR) {
+		dev_err(chip->parent, "gpio number exceeds maximum.\n");
+		return;
+	}
+
 	spin_lock_irqsave(&sprd_gpio->lock, flags);
 	tmp = readl_relaxed(base + reg);
 
@@ -71,6 +76,11 @@ static int sprd_gpio_read(struct gpio_chip *chip, unsigned int offset, u16 reg)
 	struct sprd_gpio *sprd_gpio = gpiochip_get_data(chip);
 	void __iomem *base = sprd_gpio_bank_base(sprd_gpio,
 						 offset / SPRD_GPIO_BANK_NR);
+
+	if (offset > SPRD_GPIO_NR) {
+		dev_err(chip->parent, "gpio number exceeds maximum.\n");
+		return -EINVAL;
+	}
 
 	return !!(readl_relaxed(base + reg) & BIT(SPRD_GPIO_BIT(offset)));
 }
@@ -218,6 +228,7 @@ static int sprd_gpio_probe(struct platform_device *pdev)
 {
 	struct gpio_irq_chip *irq;
 	struct sprd_gpio *sprd_gpio;
+	int ret;
 
 	sprd_gpio = devm_kzalloc(&pdev->dev, sizeof(*sprd_gpio), GFP_KERNEL);
 	if (!sprd_gpio)
@@ -237,6 +248,7 @@ static int sprd_gpio_probe(struct platform_device *pdev)
 	sprd_gpio->chip.ngpio = SPRD_GPIO_NR;
 	sprd_gpio->chip.base = -1;
 	sprd_gpio->chip.parent = &pdev->dev;
+	sprd_gpio->chip.of_node = pdev->dev.of_node;
 	sprd_gpio->chip.request = sprd_gpio_request;
 	sprd_gpio->chip.free = sprd_gpio_free;
 	sprd_gpio->chip.get = sprd_gpio_get;
@@ -253,7 +265,15 @@ static int sprd_gpio_probe(struct platform_device *pdev)
 	irq->num_parents = 1;
 	irq->parents = &sprd_gpio->irq;
 
-	return devm_gpiochip_add_data(&pdev->dev, &sprd_gpio->chip, sprd_gpio);
+	ret = devm_gpiochip_add_data(&pdev->dev, &sprd_gpio->chip, sprd_gpio);
+	if (ret < 0) {
+		dev_err(&pdev->dev, "Could not register gpiochip %d\n", ret);
+		return ret;
+	}
+
+	platform_set_drvdata(pdev, sprd_gpio);
+
+	return 0;
 }
 
 static const struct of_device_id sprd_gpio_of_match[] = {

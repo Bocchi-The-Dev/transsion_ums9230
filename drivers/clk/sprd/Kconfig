@@ -9,22 +9,12 @@ if SPRD_COMMON_CLK
 
 # SoC Drivers
 
-config SPRD_SC9860_CLK
-	tristate "Support for the Spreadtrum SC9860 clocks"
-	depends on (ARM64 && ARCH_SPRD) || COMPILE_TEST
-	default ARM64 && ARCH_SPRD
-
-config SPRD_SC9863A_CLK
-	tristate "Support for the Spreadtrum SC9863A clocks"
+config SPRD_UMS9230_CLK
+	tristate "Support for the Unisoc UMS9230 clocks"
 	depends on (ARM64 && ARCH_SPRD) || COMPILE_TEST
 	default ARM64 && ARCH_SPRD
 	help
-	  Support for the global clock controller on sc9863a devices.
-	  Say Y if you want to use peripheral devices on sc9863a SoC.
-
-config SPRD_UMS512_CLK
-	tristate "Support for the Spreadtrum UMS512 clocks"
-	help
-	  Support for the global clock controller on ums512 devices.
-	  Say Y if you want to use peripheral devices on ums512 SoC.
+	  Support for the global clock controller on ums9230 devices.
+	  Say Y if you want to use peripheral devices on ums9230 SoC.
+	  Say M if you want to use peripheral devices on ums9230 SoC as module.
 endif

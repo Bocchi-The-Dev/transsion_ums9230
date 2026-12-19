@@ -2336,6 +2336,13 @@ endmenu # "Boot options"
 
 menu "Power management options"
 
+config ARM64_UMS9230_TUNE
+	bool "Optimize for Unisoc UMS9230 (Cortex-A75 + Cortex-A55 ARMv8.2-A)"
+	default n
+	help
+	  Emit ARMv8.2-A LSE/CRC instructions and tune scheduling/alignment
+	  for Cortex-A75 + Cortex-A55 (Unisoc T606/T616 UMS9230 silicon).
+
 source "kernel/power/Kconfig"
 
 config ARCH_HIBERNATION_POSSIBLE
