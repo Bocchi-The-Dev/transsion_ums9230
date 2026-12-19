@@ -551,9 +551,10 @@ def parse_fdt_node(data, node_name):
         elif tok == 9: break
     return props
 
-def find_fdt_props(data, node_prefix):
+def parse_fdt_path(data, target_path):
     m, _, off_s, off_str, _, _, _, _, _, sz_s = struct.unpack(">10I", data[:40])
     assert m == 0xd00dfeed
+    target = target_path.lstrip("/")
     pos, end, stack, props = off_s, off_s + sz_s, [], {}
     while pos < end:
         tok = struct.unpack(">I", data[pos:pos+4])[0]; pos += 4
@@ -566,19 +567,20 @@ def find_fdt_props(data, node_prefix):
             pval = data[pos:pos+plen]; pos = (pos + plen + 3) & ~3
             nz = data.index(b"\x00", off_str + noff)
             pname = data[off_str + noff:nz].decode("ascii", "ignore")
-            if stack and stack[-1].startswith(node_prefix): props[pname] = pval
+            if stack and "/".join(s for s in stack if s) == target: props[pname] = pval
         elif tok == 9: break
     return props
 
 base_dtb_raw = open(f"{dist}/dtb/ums9230-base.dtb", "rb").read()
 base_syms = parse_fdt_node(base_dtb_raw, "__symbols__")
 assert base_syms, "ums9230-base.dtb missing __symbols__ (was -@ applied?)"
-vsp_props = find_fdt_props(base_dtb_raw, "vsp@")
-assert struct.unpack(">I", vsp_props["sprd,video_ip_version"])[0] == 19, "Missing &vsp sprd,video_ip_version = <19>"
-iommu_jpg_props = find_fdt_props(base_dtb_raw, "iommu@")
-# Verify iommu_jpg iova-size = 0x20000000 directly via symbol path or raw check
+vsp_path = base_syms["vsp"].rstrip(b"\x00").decode("ascii")
+vsp_props = parse_fdt_path(base_dtb_raw, vsp_path)
+assert struct.unpack(">I", vsp_props["sprd,video_ip_version"])[0] == 19, f"Missing &vsp ({vsp_path}) sprd,video_ip_version = <19>"
+iommu_jpg_path = base_syms["iommu_jpg"].rstrip(b"\x00").decode("ascii")
+iommu_jpg_props = parse_fdt_path(base_dtb_raw, iommu_jpg_path)
+assert struct.unpack(">I", iommu_jpg_props["iova-size"])[0] == 0x20000000, f"Bad &iommu_jpg ({iommu_jpg_path}) iova-size != 0x20000000"
 assert b"sprd,psci-reboot" not in base_dtb_raw and b"sprd,psci-poweroff" not in base_dtb_raw, "Unexpected sprd,psci-* in base DTB!"
-assert struct.pack(">I", 0x20000000) in base_dtb_raw, "Missing 0x20000000 iova-size in base DTB!"
 
 for ovl_name, exp_hw in [
     ("ums9230-x6525-overlay.dtbo", b"androidboot.hardware=X6525"),
