@@ -307,7 +307,8 @@ static int prod_rev_show(struct seq_file *m, void *v)
 {
 	struct ufs_hba *hba = dev_get_drvdata((struct device *)m->private);
 
-	seq_printf(m, "%s\n", hba->sdev_ufs_device->rev);
+	if (hba->ufs_device_wlun)
+		seq_printf(m, "%s\n", hba->ufs_device_wlun->rev);
 	return 0;
 }
 

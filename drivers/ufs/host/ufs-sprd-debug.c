@@ -575,7 +575,7 @@ static void ufs_sprd_base_info_dump(struct seq_file *m, char **dump_pos)
 			host->life_time_est_typ_a,
 			host->life_time_est_typ_b);
 
-	sdev_ufs = hba->sdev_ufs_device;
+	sdev_ufs = hba->ufs_device_wlun;
 	if (sdev_ufs)
 		PRINT_SWITCH(m, dump_pos, "[UFS] dev info: %.8s %.16s rev %.4s\n",
 			     sdev_ufs->vendor, sdev_ufs->model, sdev_ufs->rev);

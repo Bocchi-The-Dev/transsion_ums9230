@@ -718,7 +718,7 @@ static int sc76930_charger_probe(struct i2c_client *client,
 	return 0;
 }
 
-static int sc76930_charger_remove(struct i2c_client *client)
+static void sc76930_charger_remove(struct i2c_client *client)
 {
 	struct sc76930_charger_info *info = i2c_get_clientdata(client);
 
@@ -730,7 +730,6 @@ static int sc76930_charger_remove(struct i2c_client *client)
 	cancel_work_sync(&info->work);
 	cancel_delayed_work_sync(&info->wdt_work);
 	cancel_delayed_work_sync(&info->otg_work);
-	return 0;
 }
 
 static const struct i2c_device_id sc76930_i2c_id[] = {

@@ -2128,9 +2128,6 @@ static int sdhci_sprd_cqe_add_host(struct sdhci_host *host,
 
 	cq_host->caps |= CQHCI_TASK_DESC_SZ_128;
 
-	/* Enable force hw reset during cqe recovery */
-	host->mmc->cqe_recovery_reset_always = true;
-
 	dev_info(&pdev->dev, "%s: CQE init: success\n", mmc_hostname(host->mmc));
 
 cleanup:

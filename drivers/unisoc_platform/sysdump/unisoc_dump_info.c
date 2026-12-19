@@ -810,7 +810,9 @@ static void unisoc_dump_regs(struct pt_regs *regs)
 void unisoc_dump_stack_reg(int cpu, struct pt_regs *pregs)
 {
 	int i;
+#ifndef CONFIG_ARM64
 	struct stackframe frame;
+#endif
 	unsigned long sp;
 
 	raw_spin_lock(&dump_lock);
@@ -826,15 +828,7 @@ void unisoc_dump_stack_reg(int cpu, struct pt_regs *pregs)
 
 
 #ifdef CONFIG_ARM64
-	frame.fp = pregs->regs[29];
-	frame.pc = pregs->pc;
 	sp = pregs->sp;
-#ifdef CONFIG_FUNCTION_GRAPH_TRACER
-	frame.graph = 0;
-#endif
-	bitmap_zero(frame.stacks_done, __NR_STACK_TYPES);
-	frame.prev_fp = 0;
-	frame.prev_type = STACK_TYPE_UNKNOWN;
 #else
 	frame.fp = pregs->ARM_fp;
 	frame.sp = pregs->ARM_sp;
@@ -854,7 +848,11 @@ void unisoc_dump_stack_reg(int cpu, struct pt_regs *pregs)
 	}
 #endif
 	SEQ_printf(unisoc_sr_seq_buf, "callstack:\n");
+#ifdef CONFIG_ARM64
+	SEQ_printf(unisoc_sr_seq_buf, "[<%08lx>] (%pS)\n", pregs->pc, (void *)pregs->pc);
+#else
 	SEQ_printf(unisoc_sr_seq_buf, "[<%08lx>] (%pS)\n", frame.pc, (void *)frame.pc);
+#endif
 
 	for (i = 0; i < MAX_CALLBACK_LEVEL; i++) {
 

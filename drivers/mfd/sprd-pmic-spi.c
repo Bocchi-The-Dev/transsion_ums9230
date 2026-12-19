@@ -425,13 +425,12 @@ static int sprd_pmic_probe(struct spi_device *spi)
 	return 0;
 }
 
-static int sprd_pmic_remove(struct spi_device *spi)
+static void sprd_pmic_remove(struct spi_device *spi)
 {
 	if (device_may_wakeup(&spi->dev)) {
 		dev_pm_clear_wake_irq(&spi->dev);
 		device_init_wakeup(&spi->dev, false);
 	}
-	return 0;
 }
 
 static const struct of_device_id sprd_pmic_match[] = {

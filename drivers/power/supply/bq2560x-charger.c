@@ -2150,7 +2150,7 @@ static void bq2560x_charger_shutdown(struct i2c_client *client)
 	}
 }
 
-static int bq2560x_charger_remove(struct i2c_client *client)
+static void bq2560x_charger_remove(struct i2c_client *client)
 {
 	struct bq2560x_charger_info *info = i2c_get_clientdata(client);
 
@@ -2159,8 +2159,6 @@ static int bq2560x_charger_remove(struct i2c_client *client)
 
 	mutex_destroy(&info->input_limit_cur_lock);
 	mutex_destroy(&info->lock);
-
-	return 0;
 }
 
 #if IS_ENABLED(CONFIG_PM_SLEEP)

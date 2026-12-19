@@ -1302,7 +1302,7 @@ static void eta6937_charger_shutdown(struct i2c_client *client)
 	}
 }
 
-static int eta6937_charger_remove(struct i2c_client *client)
+static void eta6937_charger_remove(struct i2c_client *client)
 {
 	struct eta6937_charger_info *info = i2c_get_clientdata(client);
 
@@ -1310,8 +1310,6 @@ static int eta6937_charger_remove(struct i2c_client *client)
 	cancel_delayed_work_sync(&info->otg_work);
 
 	mutex_destroy(&info->lock);
-
-	return 0;
 }
 
 #if IS_ENABLED(CONFIG_PM_SLEEP)

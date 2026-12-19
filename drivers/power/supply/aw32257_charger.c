@@ -2332,7 +2332,7 @@ error_1:
 	return ret;
 }
 
-static int aw32257_remove(struct i2c_client *client)
+static void aw32257_remove(struct i2c_client *client)
 {
 	struct aw32257_device *bq = i2c_get_clientdata(client);
 
@@ -2350,8 +2350,6 @@ static int aw32257_remove(struct i2c_client *client)
 	aw32257_reset_chip(bq);
 
 	dev_info(bq->dev, "driver unregistered\n");
-
-	return 0;
 }
 
 static const struct i2c_device_id aw32257_i2c_id_table[] = {

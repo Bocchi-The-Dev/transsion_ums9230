@@ -23,7 +23,7 @@
 #include <linux/sipc.h>
 #include <linux/slab.h>
 #include <linux/string.h>
-#include <sprd_mpm.h>
+#include "sprd_mpm.h"
 #include <linux/suspend.h>
 #include <linux/types.h>
 #include <linux/reboot.h>
