@@ -14,7 +14,7 @@
 
 #include "unisoc_sysdump.h"
 #include "unisoc_vmcoreinfo.h"
-#include "../../kernel/printk/printk_ringbuffer.h"
+#include "../../../kernel/printk/printk_ringbuffer.h"
 /* vmcoreinfo stuff */
 unsigned char *vmcoreinfo_data;
 size_t vmcoreinfo_size;

@@ -2229,7 +2229,6 @@ static irqreturn_t sdhci_sprd_cd_irqt(int irq, void *dev_id)
 {
 	struct mmc_host *host = dev_id;
 	struct mmc_gpio *ctx = host->slot.handler_priv;
-	bool allow = true;
 
 	/* reset sd_hotplug_cnt when card is removed */
 	sd_hotplug_cnt = 0;
@@ -2239,9 +2238,7 @@ static irqreturn_t sdhci_sprd_cd_irqt(int irq, void *dev_id)
 		anomaly_sd_remove_flag = false;
 	}
 
-	trace_android_vh_mmc_gpio_cd_irqt(host, &allow);
-	if (!allow)
-		return IRQ_HANDLED;
+	trace_android_vh_mmc_gpio_cd_irqt(host);
 
 	host->trigger_card_event = true;
 	mmc_detect_change(host, msecs_to_jiffies(ctx->cd_debounce_delay_ms));

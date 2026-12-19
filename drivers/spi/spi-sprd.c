@@ -12,7 +12,6 @@
 #include <linux/of.h>
 #include <linux/of_device.h>
 #include <linux/of_dma.h>
-#include <linux/of_gpio.h>
 #include <linux/platform_device.h>
 #include <linux/pm_runtime.h>
 #include <linux/reset.h>
@@ -1087,7 +1086,7 @@ static int sprd_spi_property_find(struct platform_device *pdev,
 	struct sprd_spi *ss = spi_controller_get_devdata(sctlr);
 	struct property *prop;
 	u32 num_chipselect = 1;
-	u32 i, realtime_task, do_stay_value;
+	u32 realtime_task, do_stay_value;
 	int ret;
 
 	/* SPI controller transfer with high (realtime) thread priority. */
@@ -1129,33 +1128,7 @@ static int sprd_spi_property_find(struct platform_device *pdev,
 		else
 			sctlr->num_chipselect = num_chipselect;
 
-		sctlr->cs_gpios = devm_kzalloc(&pdev->dev,
-					sizeof(int) * sctlr->num_chipselect,
-					GFP_KERNEL);
-		if (!sctlr->cs_gpios)
-			return -ENOMEM;
-
-		for (i = 0; i < sctlr->num_chipselect; i++) {
-			sctlr->cs_gpios[i] = of_get_named_gpio(
-							pdev->dev.of_node,
-							"cs-gpios", i);
-			if (!gpio_is_valid(sctlr->cs_gpios[i]))
-				dev_err(&pdev->dev,
-					"get gpio for cs_gpios[%d] failed!\n",
-					i);
-			else {
-				ret = devm_gpio_request_one(&pdev->dev,
-							    sctlr->cs_gpios[i],
-							    GPIOF_OUT_INIT_HIGH,
-							    "sprd-spi");
-				if (ret) {
-					sctlr->cs_gpios[i] = ret;
-					dev_err(&pdev->dev,
-						"could not request cs gpio %d\n",
-						sctlr->cs_gpios[i]);
-				}
-			}
-		}
+		sctlr->use_gpio_descriptors = true;
 	}
 
 	return 0;

@@ -26,7 +26,7 @@
 #include <linux/vmalloc.h>
 #include <linux/workqueue.h>
 
-#include "../../../mm/slab.h"
+#include "../../../../mm/slab.h"
 
 /* killed process oom score adj threshold */
 #define DEFAULT_PROC_ADJ		900

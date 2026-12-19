@@ -294,14 +294,14 @@ static int sc76930_set_charging(struct sc76930_charger_info *info, bool enable)
 
 static int sc76930_hw_init(struct sc76930_charger_info *info)
 {
-	struct power_supply_battery_info bat_info = { };
+	struct power_supply_battery_info *bat_info = NULL;
 	u32 vreg_uv = 4400000;
 	int ret;
 
 	if (!power_supply_get_battery_info(info->psy_usb, &bat_info)) {
-		if (bat_info.constant_charge_voltage_max_uv > 0)
-			vreg_uv = bat_info.constant_charge_voltage_max_uv;
-		power_supply_put_battery_info(info->psy_usb, &bat_info);
+		if (bat_info->constant_charge_voltage_max_uv > 0)
+			vreg_uv = bat_info->constant_charge_voltage_max_uv;
+		power_supply_put_battery_info(info->psy_usb, bat_info);
 	}
 
 	sc76930_update_bits(info, SC76930_REG_04, 0x20, 0x00);

@@ -1488,7 +1488,7 @@ out_put_node:
 
 static int aw32257_charger_hw_init(struct aw32257_device *info)
 {
-	struct power_supply_battery_info bat_info = { };
+	struct power_supply_battery_info *bat_info = NULL;
 	int voltage_max_microvolt;
 	int ret;
 
@@ -1516,12 +1516,12 @@ static int aw32257_charger_hw_init(struct aw32257_device *info)
 		dev_warn(info->dev, "no battery information is supplied\n");
 		voltage_max_microvolt = 4440;
 	} else {
-		voltage_max_microvolt = bat_info.constant_charge_voltage_max_uv / 1000;
+		voltage_max_microvolt = bat_info->constant_charge_voltage_max_uv / 1000;
 
-		if (aw32257_set_battery_regulation_voltage(info, bat_info.constant_charge_voltage_max_uv) < 0)
+		if (aw32257_set_battery_regulation_voltage(info, bat_info->constant_charge_voltage_max_uv) < 0)
 			dev_err(info->dev, "set regulation voltage failed\n");
 
-		power_supply_put_battery_info(info->charger, &bat_info);
+		power_supply_put_battery_info(info->charger, bat_info);
 	}
 
 	aw32257_enable_otg(info, 0);

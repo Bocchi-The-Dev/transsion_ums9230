@@ -28,8 +28,8 @@
 #endif
 #include "unisoc_sysdump.h"
 #include <uapi/mtd/ubi-user.h>
-#include <../../drivers/mtd/ubi/ubi.h>
-#include "../../kernel/printk/printk_ringbuffer.h"
+#include <../drivers/mtd/ubi/ubi.h>
+#include "../../../kernel/printk/printk_ringbuffer.h"
 #include "unisoc_vmcoreinfo.h"
 
 static bool __maybe_unused log_buf_get;
@@ -263,7 +263,9 @@ static int write_data_to_partition(struct file *filp, char *buf, size_t buf_size
 	kiocb.ki_flags = IOCB_DSYNC;
 	kiocb.ki_pos = offset;
 
-	iiter.iter_type = ITER_KVEC | WRITE;
+	memset(&iiter, 0, sizeof(iiter));
+	iiter.iter_type = ITER_KVEC;
+	iiter.data_source = ITER_SOURCE;
 	iiter.kvec = &iov;
 	iiter.nr_segs = 1;
 	iiter.iov_offset = 0;
