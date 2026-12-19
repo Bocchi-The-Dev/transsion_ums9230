@@ -355,7 +355,7 @@ assert "-dirty" not in vm_str and "+" not in vm_str, f"Unclean module vermagic: 
 # M1-only vendor_boot seed patterns (Core SoC + Display + M1 Touch + Chargers/FGU + ZRAM)
 vb_seeds = [
     "sysdump", "unisoc_mm_emem", "unisoc_mm_reclaim",
-    "sprd_wdt_fiq", "sprd_sip_svc", "sprd_time_sync", "sprd_time_sync_cp",
+    "sprd_wdt_fiq", "sprd_sip_svc", "sprd_systimer", "sprd_time_sync", "sprd_time_sync_cp",
     "clk-sprd", "ums9230-clk",
     "spi-sprd-adi", "sprd-pmic-spi", "sprd-sc27xx-spi", "rtc-sc27xx",
     "sc2730-regulator", "sprd_soc_id", "rpmb", "sprd_hwspinlock",

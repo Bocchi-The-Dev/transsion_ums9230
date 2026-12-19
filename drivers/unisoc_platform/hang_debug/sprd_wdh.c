@@ -589,7 +589,8 @@ static void sprd_unwind_backtrace_dump(int cpu)
 
 #if IS_ENABLED(CONFIG_VMAP_STACK)
 	if (!((sp >= VMALLOC_START) && (sp < VMALLOC_END))) {
-		sprd_hang_debug_printf(true, "%s sp out of kernel addr space %08lx\n", sp);
+		sprd_hang_debug_printf(true, "%s sp out of kernel addr space %08lx\n",
+				       __func__, sp);
 		return;
 	}
 #else

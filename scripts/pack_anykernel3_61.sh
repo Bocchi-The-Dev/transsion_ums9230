@@ -508,7 +508,7 @@ cp -f "\$DTB_SRC" dtb || abort "Failed replacing vendor_boot DTB!";
 
 # Ensure 6.1 bootargs in vendor_boot header cmdline (idempotent, no duplicates)
 if [ -f header ]; then
-  for flag in nokaslr kpti=0 arm64.nomte arm64.nobti arm64.nopauth panic=5 oops=panic; do
+  for flag in nokaslr kpti=0 arm64.nomte arm64.nobti arm64.nopauth panic=5 oops=panic firmware_class.path=/odm/firmware,/vendor/firmware; do
     if ! grep -q "cmdline=.*\${flag}" header; then
       sed -i "s|^cmdline=\(.*\)|cmdline=\1 \${flag}|" header;
     fi;

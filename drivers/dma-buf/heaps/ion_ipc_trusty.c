@@ -206,8 +206,10 @@ ssize_t ion_tipc_write(void *data_ptr, size_t len)
 	INIT_LIST_HEAD(msg_buf_list);
 
 	txbuf = tipc_chan_get_txbuf_timeout(tipc->chan, timeout);
-	if (IS_ERR(txbuf))
-		return  PTR_ERR(txbuf);
+	if (IS_ERR(txbuf)) {
+		kfree(msg_buf_list);
+		return PTR_ERR(txbuf);
+	}
 
 	avail = mb_avail_space(txbuf);
 	if (len > avail) {

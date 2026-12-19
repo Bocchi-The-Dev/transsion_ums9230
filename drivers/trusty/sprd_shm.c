@@ -464,10 +464,6 @@ int tshm_device_probe(struct platform_device *pdev)
 	shmdev->dev.parent = NULL;
 	shmdev->trusty_dev = pdev->dev.parent;
 
-	ret = misc_register(&shmdev->dev);
-	if (ret)
-		goto err_miscdev_register_failed;
-
 	ret = tshm_config_pool(shmdev);
 	if (ret)
 		goto err_config_pool_failed;
@@ -476,11 +472,20 @@ int tshm_device_probe(struct platform_device *pdev)
 	mutex_init(&shmdev->lock);
 	platform_set_drvdata(pdev, shmdev);
 
+	ret = misc_register(&shmdev->dev);
+	if (ret)
+		goto err_miscdev_register_failed;
+
 	return 0;
 
-err_config_pool_failed:
-	misc_deregister(&shmdev->dev);
 err_miscdev_register_failed:
+	idr_destroy(&shmdev->idr);
+	mutex_destroy(&shmdev->lock);
+	if (shmdev->kern_pool)
+		tshm_pool_destroy(shmdev->kern_pool);
+	tshm_pool_destroy(shmdev->user_pool);
+	memunmap(shmdev->pool_base_va);
+err_config_pool_failed:
 err_parse_dt_failed:
 	kfree(shmdev);
 	return ret;
@@ -535,3 +540,4 @@ module_exit(tshm_exit);
 
 MODULE_DESCRIPTION("SPRD TSHM driver");
 MODULE_LICENSE("GPL");
+MODULE_IMPORT_NS(DMA_BUF);

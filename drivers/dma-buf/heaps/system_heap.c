@@ -19,6 +19,7 @@
 #include <linux/module.h>
 #include <linux/scatterlist.h>
 #include <linux/slab.h>
+#include <linux/sprd_iommu.h>
 #include <linux/vmalloc.h>
 
 #include "page_pool.h"
@@ -347,6 +348,7 @@ static void system_heap_dma_buf_release(struct dma_buf *dmabuf)
 		dmabuf_page_pool_free(pools[j], page);
 	}
 	sg_free_table(table);
+	sprd_iommu_notifier_call_chain((void *)buffer);
 	kfree(buffer);
 }
 
