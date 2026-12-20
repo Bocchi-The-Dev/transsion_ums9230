@@ -2240,6 +2240,7 @@ static int musb_sprd_probe(struct platform_device *pdev)
 	}
 
 	spin_lock_init(&glue->lock);
+	mutex_init(&glue->suspend_resume_mutex);
 
 	INIT_WORK(&glue->resume_work, musb_sprd_resume_work);
 	INIT_DELAYED_WORK(&glue->sm_work, musb_sprd_otg_sm_work);
@@ -2293,6 +2294,8 @@ static int musb_sprd_probe(struct platform_device *pdev)
 	pinfo.name = "musb-hdrc";
 	pinfo.id = PLATFORM_DEVID_AUTO;
 	pinfo.parent = &pdev->dev;
+	pinfo.fwnode = of_fwnode_handle(pdev->dev.of_node);
+	pinfo.of_node_reused = true;
 	pinfo.res = pdev->resource;
 	pinfo.num_res = pdev->num_resources;
 	pinfo.data = &pdata;
@@ -2312,6 +2315,12 @@ static int musb_sprd_probe(struct platform_device *pdev)
 		ret = PTR_ERR(glue->musb_pdev);
 		dev_err(&pdev->dev, "Error registering musb dev: %d\n", ret);
 		goto err_core_clk;
+	}
+
+	if (!glue->musb) {
+		dev_err(&pdev->dev, "musb-hdrc failed to initialize\n");
+		ret = -ENODEV;
+		goto err_glue_musb;
 	}
 
 	ret = of_property_read_u32_array(dev->of_node, "core_select",

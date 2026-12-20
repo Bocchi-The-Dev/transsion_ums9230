@@ -30,7 +30,10 @@ CONFIG_SPRD_TIMER=m
 # CONFIG_VIRTUALIZATION is not set
 # CONFIG_KVM is not set
 # CONFIG_MTK_GZVM is not set
-CONFIG_CMDLINE="stack_depot_disable=on kasan.stacktrace=off cgroup_disable=pressure"
+# Unisoc custom IOMMU (unisoc-iommu) does not register standard Linux iommu_ops;
+# match 5.15's default (0) so of_iommu_xlate() does not stall dpu/sprd-drm probe
+# for 10+ seconds after module loading.
+CONFIG_CMDLINE="stack_depot_disable=on kasan.stacktrace=off cgroup_disable=pressure deferred_probe_timeout=0"
 CONFIG_SUSPEND_SKIP_SYNC=y
 CONFIG_WQ_POWER_EFFICIENT_DEFAULT=y
 CONFIG_DETECT_HUNG_TASK=y

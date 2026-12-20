@@ -123,9 +123,10 @@ static int get_thm_zone_device(struct platform_device *pdev)
 		name = node->name;
 		tz_list = &data->tz_list[i];
 		tz_list->tz_dev = thermal_zone_get_zone_by_name(name);
+		of_node_put(node);
 		if (IS_ERR(tz_list->tz_dev)) {
 			dev_err(dev, "failed to get thermal zone by name\n");
-			return -EINVAL;
+			return -EPROBE_DEFER;
 		}
 	}
 

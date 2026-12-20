@@ -435,8 +435,20 @@ def topo_sort(mods, preloaded=set(), pref_order=None):
     assert len(result) == len(mods), f"Dependency cycle detected among: {sorted(mods - set(result))}"
     return result
 
+vd_pref_seeds = [
+    "sprd_thermal", "sc27xx_tsensor_thermal", "thermal-generic-adc",
+    "sprd_soc_thm", "sprd_virt_thm", "sprd_cpu_cooling",
+    "sprd_thermal_ctl", "mali_kbase",
+    "dmc_drv", "sprd_ddr_dvfs",
+]
+vd_pref_order = [
+    name_to_file[p.replace("-", "_")]
+    for p in vd_pref_seeds
+    if name_to_file.get(p.replace("-", "_")) in vd_set
+]
+
 vb_load = topo_sort(vb_set, preloaded=set(), pref_order=seed_order)
-vd_load = topo_sort(vd_set, preloaded=vb_set)
+vd_load = topo_sort(vd_set, preloaded=vb_set, pref_order=vd_pref_order)
 
 def closed_subset(seeds, pool):
     s = {name_to_file[p.replace("-", "_")] for p in seeds if name_to_file.get(p.replace("-", "_")) in pool}
@@ -449,12 +461,12 @@ def closed_subset(seeds, pool):
                 if df in pool and df not in s:
                     s.add(df)
                     ch = True
-    return topo_sort(s, preloaded=vb_set)
+    return topo_sort(s, preloaded=vb_set, pref_order=vd_pref_order)
 
 # M1-only offline charger & cali load subsets for vendor_dlkm (strictly closed & topo-sorted)
 charger_load = closed_subset([
     "leds-sc27xx-bltc", "ledtrig-pattern", "sc27xx_tsensor_thermal",
-    "sprd_thermal", "sprd_thermal_ctl", "thermal-generic-adc",
+    "sprd_thermal", "sprd_soc_thm", "sprd_thermal_ctl", "thermal-generic-adc",
     "sprd_cpu_cooling", "sprd_map", "trusty-tui",
     "bq2560x-charger", "eta6937-charger", "sc27xx_fast_charger",
 ], vd_set)
