@@ -189,6 +189,7 @@ REQUIRED_EXT_MODULES=(
   "kernel5.15/touchscreen/odm/omnivision_tcm"
   "kernel5.15/touchscreen/novatek_nt36528_spi"
   "kernel5.15/touchscreen/odm/focaltech_touch"
+  "kernel5.15/input/fingerprint/goodix"
 )
 
 EXTRA_SYMVERS=""
@@ -369,7 +370,7 @@ vb_seeds = [
     "unisoc-mailbox", "sprd-sipc-virt-bus", "sipc-core", "spipe", "spool", "sipx", "seth",
     "sprd_modem_loader", "usb_f_vser", "sprd_iq", "slog_bridge", "sbuf_bridge", "sblock_bridge",
     "pinctrl-sprd", "pinctrl-sprd-qogirl6", "spi-sprd", "pwm-sprd",
-    "sc27xx_adc", "sc27xx-poweroff", "sc27xx-vibra",
+    "sc27xx_adc", "thermal-generic-adc", "sc27xx-poweroff", "sc27xx-vibra",
     "extcon-usb-gpio", "sprd_usbpinmux", "sprd-bc1p2", "phy-sprd-commonphy", "phy-sprd-qogirl6",
     "sprd_tcpm", "sc27xx_typec", "sc27xx_pd", "musb_hdrc", "musb_sprd",
     "sprd-dma", "unisoc-iommu", "ion_ipc_trusty", "sprd-dmabuf", "cma_heap", "system_heap",
@@ -436,7 +437,7 @@ def topo_sort(mods, preloaded=set(), pref_order=None):
     return result
 
 vd_pref_seeds = [
-    "sprd_thermal", "sc27xx_tsensor_thermal", "thermal-generic-adc",
+    "sprd_thermal", "sc27xx_tsensor_thermal",
     "sprd_soc_thm", "sprd_virt_thm", "sprd_cpu_cooling",
     "sprd_thermal_ctl", "mali_kbase",
     "dmc_drv", "sprd_ddr_dvfs",
@@ -466,7 +467,7 @@ def closed_subset(seeds, pool):
 # M1-only offline charger & cali load subsets for vendor_dlkm (strictly closed & topo-sorted)
 charger_load = closed_subset([
     "leds-sc27xx-bltc", "ledtrig-pattern", "sc27xx_tsensor_thermal",
-    "sprd_thermal", "sprd_soc_thm", "sprd_thermal_ctl", "thermal-generic-adc",
+    "sprd_thermal", "sprd_soc_thm", "sprd_thermal_ctl",
     "sprd_cpu_cooling", "sprd_map", "trusty-tui",
     "bq2560x-charger", "eta6937-charger", "sc27xx_fast_charger",
 ], vd_set)
@@ -646,20 +647,22 @@ m1_vb_required = (
     "sprd_usbpinmux.ko", "extcon-usb-gpio.ko", "sprd_power_manager.ko",
     "sprd-dmabuf.ko", "sprd-gsp.ko", "sprd-drm.ko", "unisoc_mm_reclaim.ko",
     "musb_sprd.ko", "omnivision_tcm-modules.ko", "novatek_nt36528_spi_ts.ko",
-    "focaltech_touch-modules.ko",
+    "focaltech_touch-modules.ko", "thermal-generic-adc.ko",
 )
 for req in m1_vb_required:
     assert req in vb_set, f"CRITICAL: M1 module {req} missing from vendor_boot!"
 assert ("ufs_sprd.ko" in vb_set) or ("ufs-sprd.ko" in vb_set), "CRITICAL: M1 UFS module missing from vendor_boot!"
+assert vb_load.index("sc27xx_adc.ko") < vb_load.index("thermal-generic-adc.ko") < vb_load.index("sprd-charger-manager.ko"), \
+    "CRITICAL: vendor_boot/modules.load must order sc27xx_adc.ko -> thermal-generic-adc.ko -> sprd-charger-manager.ko!"
 
-for req in ("mali_kbase.ko", "sprd_thermal_ctl.ko"):
+for req in ("mali_kbase.ko", "sprd_thermal_ctl.ko", "goodix_fp.ko"):
     assert req in vd_set, f"CRITICAL: M1 module {req} missing from vendor_dlkm!"
 
 # Ensure deferred M2 modules are NOT built/staged in M1
 m2_forbidden_substrings = (
     "unisoc_wcn", "wcn_bsp", "sprdbt", "sprd_fm", "sprd_wlan", "gnss",
     "snd-soc-", "sprd_audio", "vpu.ko", "sprd-jpg", "sprd_camera",
-    "flash_ic_", "goodix_fp", "silead_fp", "chipone_fp", "microarray",
+    "flash_ic_", "silead_fp", "chipone_fp", "microarray",
     "chipone_icnl9916", "nfc_i2c",
 )
 for mod in all_mods:

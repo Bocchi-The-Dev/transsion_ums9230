@@ -1693,7 +1693,7 @@ static int sprd_iommu_get_resource(struct device_node *np,
 	if (err) {
 		unsigned long page =  0;
 
-		page = __get_free_page(GFP_KERNEL);
+		page = get_zeroed_page(GFP_KERNEL);
 		if (page)
 			pdata->fault_page = virt_to_phys((void *)page);
 		else

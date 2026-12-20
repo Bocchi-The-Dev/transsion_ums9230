@@ -765,9 +765,17 @@ drm_atomic_helper_check_modeset(struct drm_device *dev,
 		if (ret != 0)
 			return ret;
 
-		ret = drm_atomic_add_affected_planes(state, crtc);
-		if (ret != 0)
-			return ret;
+		/*
+		 * Unisoc sprd-drm parity (5.15 sprd_drm_atomic_check_modeset):
+		 * avoid pulling attached planes with stale layer metadata into
+		 * modeset/VRR commits.
+		 */
+		if (!(dev->driver && dev->driver->name &&
+		      !strcmp(dev->driver->name, "sprd"))) {
+			ret = drm_atomic_add_affected_planes(state, crtc);
+			if (ret != 0)
+				return ret;
+		}
 
 		ret = drm_atomic_check_valid_clones(state, crtc);
 		if (ret != 0)

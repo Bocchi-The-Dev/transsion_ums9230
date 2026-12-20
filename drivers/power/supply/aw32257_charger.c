@@ -856,7 +856,7 @@ static u32 bmt_find_closest_level(const u32 *pList, u32 number, u32 level)
 		max_value_in_last_element = 0;
 
 	if (max_value_in_last_element == 1) {
-		for (i = (number - 1); i != 0; i--)
+		for (i = number; i-- > 0; )
 			if (pList[i] <= level)
 				return pList[i];
 		pr_err("not find closest level:%d,small value first\n", level);
