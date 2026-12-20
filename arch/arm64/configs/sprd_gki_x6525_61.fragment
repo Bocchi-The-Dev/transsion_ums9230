@@ -25,7 +25,12 @@ CONFIG_ARM64_UMS9230_TUNE=y
 CONFIG_SPRD_TIMER=m
 # CONFIG_CPU_IDLE_GOV_MENU is not set
 # CONFIG_IKHEADERS is not set
-CONFIG_CMDLINE="stack_depot_disable=on kasan.stacktrace=off kvm-arm.mode=protected cgroup_disable=pressure"
+# Unisoc UMS9230 BL31 zeroes x9 across PSCI_CPU_SUSPEND SMC, faulting 6.1 nVHE
+# pKVM trace_hyp_enter() at FAR=0x328; disable KVM/virtualization & MTK gzvm.
+# CONFIG_VIRTUALIZATION is not set
+# CONFIG_KVM is not set
+# CONFIG_MTK_GZVM is not set
+CONFIG_CMDLINE="stack_depot_disable=on kasan.stacktrace=off cgroup_disable=pressure"
 CONFIG_SUSPEND_SKIP_SYNC=y
 CONFIG_WQ_POWER_EFFICIENT_DEFAULT=y
 CONFIG_DETECT_HUNG_TASK=y
