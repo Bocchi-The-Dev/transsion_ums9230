@@ -1,4 +1,4 @@
-name: Build X6525 UMS9230 6.1 GKI M1
+name: Build X6525 UMS9230 6.1 GKI M2
 
 on:
   push:
@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       lto:
-        description: "Clang LTO mode (none for M1 bringup, thin/full later)"
+        description: "Clang LTO mode (none for M2 bringup, thin/full later)"
         required: false
         default: "none"
         type: choice
@@ -52,6 +52,14 @@ jobs:
           ref: x6525-6.1
           path: companion
           fetch-depth: 1
+
+      - name: Checkout ReSukiSU (full git history for version detection)
+        uses: actions/checkout@v4
+        with:
+          repository: ReSukiSU/ReSukiSU
+          ref: main
+          path: common/ReSukiSU
+          fetch-depth: 0
 
       - name: Link companion bsp/modules and kernel5.15 layout
         run: |
@@ -109,7 +117,7 @@ jobs:
             -o tools/mkdtboimg.py
           ls -la tools/mkdtboimg.py
 
-      - name: Build X6525 6.1.156 GKI M1 + DTBs + Vendor Modules
+      - name: Build X6525 6.1.156 GKI M2 + DTBs + Vendor Modules
         env:
           ROOT_DIR: ${{ github.workspace }}
           KERNEL_DIR: ${{ github.workspace }}/common
@@ -164,7 +172,7 @@ jobs:
         if: ${{ success() && inputs.dtbo_only != true }}
         uses: actions/upload-artifact@v4
         with:
-          name: Helix-Tweaked-UMS9230-6.1-m1-AK3-${{ github.run_number }}
+          name: Helix-Tweaked-UMS9230-6.1-m2-AK3-${{ github.run_number }}
           path: dist/anykernel3/
           retention-days: 14
 
