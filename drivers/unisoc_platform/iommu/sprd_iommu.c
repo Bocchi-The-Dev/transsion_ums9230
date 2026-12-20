@@ -1769,7 +1769,7 @@ static void sprd_iommu_put_resource(struct device_node *np,
 
 	err = of_property_read_u32(np, "sprd,reserved-fault-page", &val);
 	if (err && pdata->fault_page)
-		__free_page(phys_to_virt(pdata->fault_page));
+		free_page((unsigned long)phys_to_virt(pdata->fault_page));
 
 	if (pdata->ctrl_reg)
 		iounmap((void __iomem *)pdata->ctrl_reg);

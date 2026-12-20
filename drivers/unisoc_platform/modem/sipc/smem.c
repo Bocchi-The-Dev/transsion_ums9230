@@ -18,6 +18,7 @@
 
 #include <linux/cdev.h>
 #include <linux/genalloc.h>
+#include <linux/io.h>
 #include <linux/kernel.h>
 #include <linux/list.h>
 #include <linux/mm.h>
@@ -93,6 +94,7 @@ struct smem_map {
 	struct task_struct	*task;
 	const void		*mem;
 	unsigned int		count;
+	bool			is_ioremap;
 };
 
 static struct smem_phead	sipc_smem_phead[SIPC_ID_NR];
@@ -137,6 +139,7 @@ static void *soc_modem_ram_vmap(phys_addr_t start, size_t size, E_MMAP_TYPE mtyp
 	unsigned long flags;
 	struct smem_map *map;
 	struct smem_map_list *smem = &mem_mp;
+	bool all_valid = true;
 
 	map = kzalloc(sizeof(struct smem_map), GFP_KERNEL);
 	if (!map)
@@ -144,25 +147,54 @@ static void *soc_modem_ram_vmap(phys_addr_t start, size_t size, E_MMAP_TYPE mtyp
 
 	page_start = start - offset_in_page(start);
 	page_count = DIV_ROUND_UP(size + offset_in_page(start), PAGE_SIZE);
-	if (mtype == MMAP_WRITECOMBINE)
-		prot = pgprot_writecombine(PAGE_KERNEL);
-	else if (mtype == MMAP_NONCACHE)
-		prot = pgprot_noncached(PAGE_KERNEL);
-	else
-		prot = PAGE_KERNEL;
-
-	pages = kmalloc_array(page_count, sizeof(struct page *), GFP_KERNEL);
-	if (!pages) {
-		kfree(map);
-		return NULL;
-	}
-
 	for (i = 0; i < page_count; i++) {
-		addr = page_start + i * PAGE_SIZE;
-		pages[i] = pfn_to_page(addr >> PAGE_SHIFT);
+		addr = page_start + (phys_addr_t)i * PAGE_SIZE;
+		if (!pfn_valid(addr >> PAGE_SHIFT)) {
+			all_valid = false;
+			break;
+		}
 	}
-	vaddr = vmap(pages, page_count, VM_IOREMAP, prot) + offset_in_page(start);
-	kfree(pages);
+
+	if (!all_valid) {
+		void __iomem *io_addr;
+
+		if (mtype == MMAP_CACHE)
+			io_addr = ioremap_prot(start, size, PROT_NORMAL);
+		else
+			io_addr = ioremap_wc(start, size);
+		if (!io_addr) {
+			kfree(map);
+			return NULL;
+		}
+		vaddr = (void __force *)io_addr;
+		map->is_ioremap = true;
+	} else {
+		if (mtype == MMAP_WRITECOMBINE)
+			prot = pgprot_writecombine(PAGE_KERNEL);
+		else if (mtype == MMAP_NONCACHE)
+			prot = pgprot_noncached(PAGE_KERNEL);
+		else
+			prot = PAGE_KERNEL;
+
+		pages = kmalloc_array(page_count, sizeof(struct page *), GFP_KERNEL);
+		if (!pages) {
+			kfree(map);
+			return NULL;
+		}
+
+		for (i = 0; i < page_count; i++) {
+			addr = page_start + (phys_addr_t)i * PAGE_SIZE;
+			pages[i] = pfn_to_page(addr >> PAGE_SHIFT);
+		}
+		vaddr = vmap(pages, page_count, VM_IOREMAP, prot);
+		kfree(pages);
+		if (!vaddr) {
+			kfree(map);
+			return NULL;
+		}
+		vaddr += offset_in_page(start);
+		map->is_ioremap = false;
+	}
 
 	map->count = page_count;
 	map->mem = vaddr;
@@ -224,7 +256,10 @@ static void soc_modem_ram_unmap(const void *mem)
 		spin_unlock_irqrestore(&smem->lock, flags);
 
 		if (found) {
-			vunmap(mem - offset_in_page(mem));
+			if (map->is_ioremap)
+				iounmap((void __iomem *)mem);
+			else
+				vunmap(mem - offset_in_page(mem));
 			kfree(map);
 		}
 	}
@@ -299,9 +334,11 @@ int smem_init(u32 addr, u32 size, u32 dst, u32 smem, u32 mem_type)
 	spin_lock_init(&spool->lock);
 	INIT_LIST_HEAD(&spool->smem_head);
 
-	spin_lock_init(&smem_list->lock);
-	INIT_LIST_HEAD(&smem_list->map_head);
-	smem_list->inited = 1;
+	if (!smem_list->inited) {
+		spin_lock_init(&smem_list->lock);
+		INIT_LIST_HEAD(&smem_list->map_head);
+		smem_list->inited = 1;
+	}
 
 	/* allocator block size is times of pages */
 	if (spool->size >= SMEM_ALIGN_POOLSZ)

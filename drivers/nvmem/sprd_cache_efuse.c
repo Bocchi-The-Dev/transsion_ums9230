@@ -98,7 +98,29 @@ static int sprd_efuse_read_from_phy_addr(struct sprd_efuse *efuse,
 					 void *dest, u32 size)
 {
 	char *virt_addr, *dest_addr = (char *)dest;
+	phys_addr_t page_start = phy_addr - offset_in_page(phy_addr);
+	u32 i, page_count = DIV_ROUND_UP(size + offset_in_page(phy_addr), PAGE_SIZE);
+	bool all_valid = true;
 	u32 cnt;
+
+	for (i = 0; i < page_count; i++) {
+		if (!pfn_valid((page_start + (phys_addr_t)i * PAGE_SIZE) >> PAGE_SHIFT)) {
+			all_valid = false;
+			break;
+		}
+	}
+
+	if (!all_valid) {
+		void __iomem *io_addr = ioremap_wc(phy_addr, size);
+
+		if (!io_addr) {
+			dev_err(efuse->dev, "efuse memory ioremap failed\n");
+			return -ENOMEM;
+		}
+		memcpy_fromio(dest_addr, io_addr, size);
+		iounmap(io_addr);
+		return 0;
+	}
 
 	virt_addr = efuse_mem_ram_vmap_nocache(efuse, phy_addr, size, &cnt);
 	if (!virt_addr) {
