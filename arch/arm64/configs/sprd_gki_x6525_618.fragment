@@ -241,8 +241,10 @@ CONFIG_SPRD_AUTOTEST_PINCTRL=m
 CONFIG_SPRD_MODEM_DEBUG=m
 CONFIG_SPRD_MIPI_LOG_R5P1=m
 
+# In-Tree M1 Peripherals (Sensorhub required by Android 16 SystemServer / ISensors)
+CONFIG_SPRD_SENSOR_HUB=m
+
 # M2-only drivers explicitly disabled in M1 (X6525-only bringup)
-# CONFIG_SPRD_SENSOR_HUB is not set
 # CONFIG_SPRD_IMS_BRIDGE is not set
 # CONFIG_SPRD_IMS_BRIDGE_TEST is not set
 # CONFIG_SPRD_IMS_BRIDGE_TRANSIT is not set

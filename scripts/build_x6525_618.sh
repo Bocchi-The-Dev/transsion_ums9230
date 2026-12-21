@@ -195,7 +195,7 @@ STAGING_DIR="$OUT_DIR/modules_staging"
 rm -rf "$STAGING_DIR"
 make "${MAKE_FLAGS[@]}" INSTALL_MOD_PATH="$STAGING_DIR" INSTALL_MOD_STRIP=1 modules_install
 
-echo "=== [4/6] Building M1 external Unisoc 6.18 modules (X6525-only: dmabufheap, gsp, dispc, omnivision_tcm, mali) ==="
+echo "=== [4/6] Building M1 external Unisoc 6.18 modules (X6525-only: dmabufheap, gsp, dispc, omnivision_tcm, goodix, silead, mali) ==="
 find "$MODULES_DIR" -name '*.ko' -delete 2>/dev/null || true
 
 # M1 external modules in strict dependency order for KBUILD_EXTRA_SYMBOLS accumulation
@@ -204,6 +204,8 @@ REQUIRED_EXT_MODULES=(
   "kernel5.15/display/gsp"
   "kernel5.15/display/dispc"
   "kernel5.15/touchscreen/odm/omnivision_tcm"
+  "kernel5.15/input/fingerprint/goodix"
+  "kernel5.15/input/fingerprint/silead"
 )
 
 EXTRA_SYMVERS=""
@@ -579,6 +581,7 @@ for req_y in (
     "CONFIG_USER_NS=y",
     "CONFIG_CGROUP_PIDS=y",
     "CONFIG_OVERLAY_FS=y",
+    "CONFIG_SPRD_SENSOR_HUB=m",
 ):
     assert req_y in ik_lines, f"CRITICAL IKCONFIG mismatch: missing {req_y}"
 for req_off in (
@@ -695,6 +698,7 @@ assert vb_load.index("sc27xx_adc.ko") < vb_load.index("thermal-generic-adc.ko") 
 
 m1_vd_required = (
     "mali_kbase.ko", "sprd_thermal.ko", "sprd_thermal_ctl.ko",
+    "sensorhub.ko", "goodix_fp.ko", "silead_fp.ko",
 )
 for req in m1_vd_required:
     assert req in vd_set, f"CRITICAL: M1 module {req} missing from vendor_dlkm!"

@@ -32,7 +32,6 @@
 #include <linux/sysfs.h>
 #include <linux/timekeeping.h>
 #include <linux/uaccess.h>
-#include <uapi/linux/sched/types.h>
 #include <linux/reboot.h>
 
 #include "shub_common.h"
@@ -228,10 +227,9 @@ static int shub_sipc_channel_rdnwu(struct shub_data *sensor)
 
 static int shub_read_thread(void *data)
 {
-	struct sched_param param = {.sched_priority = 5 };
 	struct shub_data *sensor = data;
 
-	sched_setscheduler(current, SCHED_RR, &param);
+	sched_set_fifo(current);
 
 	shub_init_parse_packet(&shub_stream_processor);
 	wait_event_interruptible(waiter, (reader_flag != 0));
@@ -245,10 +243,9 @@ static int shub_read_thread(void *data)
 
 static int shub_read_thread_nwu(void *data)
 {
-	struct sched_param param = {.sched_priority = 5 };
 	struct shub_data *sensor = data;
 
-	sched_setscheduler(current, SCHED_RR, &param);
+	sched_set_fifo(current);
 
 	shub_init_parse_packet(&shub_stream_processor_nwu);
 	wait_event_interruptible(waiter, (reader_flag != 0));
@@ -355,7 +352,7 @@ static int shub_send_event_to_iio(struct shub_data *sensor,
 	}
 	if (sensor->indio_dev->active_scan_mask &&
 	    (!bitmap_empty(sensor->indio_dev->active_scan_mask,
-			   sensor->indio_dev->masklength))) {
+			   iio_get_masklength(sensor->indio_dev)))) {
 		iio_push_to_buffers(sensor->indio_dev, event);
 	} else if (!sensor->indio_dev->active_scan_mask) {
 		dev_err(&sensor->sensor_pdev->dev,
@@ -1466,7 +1463,7 @@ static int create_sysfs_interfaces(struct shub_data *mcu_data)
 {
 	int ret;
 
-	mcu_data->sensor_class = class_create(THIS_MODULE, "sprd_sensorhub");
+	mcu_data->sensor_class = class_create("sprd_sensorhub");
 	if (IS_ERR(mcu_data->sensor_class))
 		return PTR_ERR(mcu_data->sensor_class);
 
@@ -1599,15 +1596,19 @@ static int shub_probe(struct platform_device *pdev)
 	if (error)
 		goto err_free_mem;
 
-	sensorhub_wake_lock = wakeup_source_create("sensorhub_wake_lock");
-	wakeup_source_add(sensorhub_wake_lock);
+	sensorhub_wake_lock = wakeup_source_register(&pdev->dev,
+						     "sensorhub_wake_lock");
+	if (!sensorhub_wake_lock) {
+		error = -ENOMEM;
+		goto err_free_mem;
+	}
 
 	/* init time sync and download firmware work */
 	INIT_DELAYED_WORK(&mcu->time_sync_work, shub_synctime_work);
 	mcu->driver_wq = create_singlethread_workqueue("sensorhub_daemon");
 	if (!mcu->driver_wq) {
 		error = -ENOMEM;
-		goto err_free_mem;
+		goto err_unregister_ws;
 	}
 
 	init_irq_work(&mcu->iio_irq_work, iio_trigger_work);
@@ -1632,6 +1633,8 @@ static int shub_probe(struct platform_device *pdev)
 
 	return 0;
 
+err_unregister_ws:
+	wakeup_source_unregister(sensorhub_wake_lock);
 err_free_mem:
 	iio_device_unregister(indio_dev);
 error_remove_trigger:
@@ -1644,23 +1647,23 @@ error_free_dev:
 	return error;
 }
 
-static int shub_remove(struct platform_device *pdev)
+static void shub_remove(struct platform_device *pdev)
 {
 	struct shub_data *mcu = platform_get_drvdata(pdev);
 	struct iio_dev *indio_dev = mcu->indio_dev;
 
 	unregister_pm_notifier(&mcu->early_suspend);
+	unregister_reboot_notifier(&mcu->shub_reboot_notifier);
 	if (!IS_ERR_OR_NULL(thread))
 		kthread_stop(thread);
 	if (!IS_ERR_OR_NULL(thread_nwu))
 		kthread_stop(thread_nwu);
+	wakeup_source_unregister(sensorhub_wake_lock);
 	iio_device_unregister(indio_dev);
 	shub_remove_trigger(indio_dev);
 	shub_remove_buffer(indio_dev);
 	iio_device_free(indio_dev);
 	kfree(mcu);
-
-	return 0;
 }
 
 static const struct of_device_id shub_match_table[] = {
