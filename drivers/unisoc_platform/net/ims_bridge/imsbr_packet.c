@@ -109,7 +109,7 @@ static void imsbr_flowi4_init(struct flowi4 *fl4, struct iphdr *ip)
 	proto = ip->protocol;
 
 	memset(fl4, 0, sizeof(*fl4));
-	fl4->flowi4_tos = RT_TOS(ip->tos);
+	fl4->flowi4_dscp = inet_dsfield_to_dscp(ip->tos);
 	fl4->flowi4_proto = proto;
 	fl4->flowi4_scope = RT_SCOPE_UNIVERSE;
 	fl4->flowi4_flags = FLOWI_FLAG_ANYSRC;

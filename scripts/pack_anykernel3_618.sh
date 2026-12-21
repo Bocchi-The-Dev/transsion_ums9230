@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-2.0-only
-# Pack an AVBf-verified AnyKernel3 zip for Infinix Smart 8 X6525 (UMS9230)
-# Linux 6.18 GKI M1 — flashes active slot ONLY (boot, vendor_boot, dtbo, vendor_dlkm)
+# Pack a universal, AVBf-verified AnyKernel3 zip for UMS9230 (X6525 / X6528 / X6528B / M5A)
+# Linux 6.18 GKI M2+M3 — flashes active slot ONLY (boot, vendor_boot, dtbo, vendor_dlkm)
 # while preserving the ROM's generic boot ramdisk, OrangeFox/TWRP recovery, and vbmeta.
 set -euo pipefail
 
@@ -12,7 +12,7 @@ AK3_DIR="${AK3_DIR:-$ROOT_DIR/AnyKernel3}"
 RUN_NUMBER="${RUN_NUMBER:-0}"
 SHORT_SHA="${SHORT_SHA:-$(git -C "$KERNEL_DIR" rev-parse --short HEAD 2>/dev/null || echo local)}"
 
-echo "=== [AK3] Packaging AnyKernel3 zip for Helix Tweaked UMS9230 6.18 M1 (${SHORT_SHA}, r${RUN_NUMBER}) ==="
+echo "=== [AK3] Packaging universal AnyKernel3 zip for Helix Tweaked UMS9230 6.18 M2+M3 (${SHORT_SHA}, r${RUN_NUMBER}) ==="
 
 for req in \
   "$DIST_DIR/boot/Image" \
@@ -297,13 +297,13 @@ KREL="$(python3 -c 'import re,sys; d=open(sys.argv[1],"rb").read(); m=re.search(
 # Generate anykernel.sh
 cat > "$PKGROOT/anykernel.sh" <<AK3EOF
 ### AnyKernel3 Ramdisk Mod Script
-## Infinix Smart 8 X6525 (UMS9230) — Helix Tweaked Linux 6.18 GKI (M1)
+## UMS9230 Multi-Device (Infinix Smart 8 X6525 / Hot 40i X6528 & X6528B / FreeYond M5A) — Helix Tweaked Linux 6.18 GKI (M2+M3)
 ## Flashes ACTIVE SLOT ONLY (boot, vendor_boot, dtbo, vendor_dlkm).
 ## Preserves: ROM's native boot ramdisk (A13/A14/A15/A16/A17), OrangeFox/TWRP recovery,
 ##            inactive slot, and vbmeta (AVBf footers stamped!).
 
 properties() { '
-kernel.string=Helix Tweaked 6.18 GKI M1 (${SHORT_SHA} r${RUN_NUMBER}) — UMS9230 (X6525)
+kernel.string=Helix Tweaked 6.18 GKI M2+M3 (${SHORT_SHA} r${RUN_NUMBER}) — UMS9230 (X6525 / X6528 / X6528B / M5A)
 do.devicecheck=0
 do.modules=0
 do.systemless=0
@@ -311,7 +311,11 @@ do.cleanup=1
 do.cleanuponabort=0
 device.name1=X6525
 device.name2=Infinix-X6525
-device.name3=ums9230
+device.name3=X6528
+device.name4=X6528B
+device.name5=ums9230
+device.name6=M5A
+device.name7=FreeYond-M5A
 supported.versions=13 - 17
 supported.patchlevels=
 '; }
@@ -328,8 +332,8 @@ chmod 755 "\$BIN/ak3_avbfooter" 2>/dev/null || true
 
 ui_print " ";
 ui_print "==============================================";
-ui_print " Helix Tweaked 6.18 M1 (${KREL})";
-ui_print " UMS9230: Infinix Smart 8 X6525";
+ui_print " Helix Tweaked 6.18 M2+M3 (${KREL})";
+ui_print " UMS9230: X6525 / X6528 / X6528B / M5A";
 ui_print " Target active slot: \${SLOT:-single}";
 ui_print " Inactive slot & vbmeta will NOT be touched!";
 ui_print "==============================================";
@@ -634,9 +638,59 @@ case "\$CMDLINE_HW|\$SCID_STR|\$PROD_STR" in
     ;;
 esac;
 
+be32_file() {
+  set -- \$(od -An -t u1 -j "\$2" -N 4 "\$1" 2>/dev/null);
+  [ "\$#" -eq 4 ] || { echo 0; return 1; };
+  echo \$(( (\$1 * 16777216) + (\$2 * 65536) + (\$3 * 256) + \$4 ));
+}
+check_dtbo_avb_signed() {
+  local blk="\$1" sz ftr_f="\$AKHOME/_dtbo_ftr" vbm_f="\$AKHOME/_dtbo_vbm";
+  local fmagic vmagic voff_hi voff_lo auth_hi auth_lo algo;
+  rm -f "\$ftr_f" "\$vbm_f";
+  sz=\$(blockdev --getsize64 "\$blk" 2>/dev/null || wc -c < "\$blk" 2>/dev/null || echo 0);
+  sz=\$(printf '%s' "\$sz" | tr -d ' \t\r\n');
+  [ -n "\$sz" ] && [ "\$sz" -ge 4096 ] || return 1;
+  dd if="\$blk" of="\$ftr_f" bs=64 skip=\$(( sz / 64 - 1 )) count=1 2>/dev/null || return 1;
+  fmagic=\$(dd if="\$ftr_f" bs=4 count=1 2>/dev/null || true);
+  if [ "\$fmagic" != "AVBf" ]; then
+    rm -f "\$ftr_f";
+    return 1;
+  fi;
+  voff_hi=\$(be32_file "\$ftr_f" 20) || { rm -f "\$ftr_f"; return 1; };
+  voff_lo=\$(be32_file "\$ftr_f" 24) || { rm -f "\$ftr_f"; return 1; };
+  rm -f "\$ftr_f";
+  if [ "\$voff_hi" -ne 0 ] || [ "\$voff_lo" -lt 64 ] || [ \$(( voff_lo + 256 )) -gt "\$sz" ]; then
+    return 1;
+  fi;
+  if [ \$(( voff_lo % 64 )) -eq 0 ]; then
+    dd if="\$blk" of="\$vbm_f" bs=64 skip=\$(( voff_lo / 64 )) count=1 2>/dev/null || return 1;
+  else
+    dd if="\$blk" of="\$vbm_f" bs=1 skip="\$voff_lo" count=32 2>/dev/null || return 1;
+  fi;
+  vmagic=\$(dd if="\$vbm_f" bs=4 count=1 2>/dev/null || true);
+  auth_hi=\$(be32_file "\$vbm_f" 12) || { rm -f "\$vbm_f"; return 1; };
+  auth_lo=\$(be32_file "\$vbm_f" 16) || { rm -f "\$vbm_f"; return 1; };
+  algo=\$(be32_file "\$vbm_f" 28) || { rm -f "\$vbm_f"; return 1; };
+  rm -f "\$vbm_f";
+  if [ "\$vmagic" = "AVB0" ] && [ "\$algo" -ge 1 ] && [ "\$algo" -le 6 ] && [ \$(( auth_hi + auth_lo )) -gt 0 ]; then
+    DTBO_AVB_ALGO="\$algo";
+    return 0;
+  fi;
+  return 1;
+}
+
 DTBO_BLK=\$(find_part_block dtbo) || abort "dtbo\${SLOT} block device not found!";
 if [ "\$IS_M5A" = "1" ]; then
   ui_print "[3/4] Preserving OEM-signed dtbo\${SLOT} for FreeYond M5A (ums9230_1h10)...";
+  DTBO_AVB_ALGO=0;
+  if check_dtbo_avb_signed "\$DTBO_BLK"; then
+    ui_print "  -> dtbo\${SLOT} verified OEM-signed (AVB algo=\$DTBO_AVB_ALGO) and kept untouched!";
+  else
+    DTBO_UNSIGNED_WARN=1;
+    ui_print "  !! ACTION REQUIRED: dtbo\${SLOT} is NOT OEM-signed (unsigned/custom or missing AVB)!";
+    ui_print "  !! M5A LK enforces Trusty RSA-4096 verification on dtbo even when unlocked (verify ret=3).";
+    ui_print "  !! Restore stock M5A dtbo.img to dtbo\${SLOT} before rebooting!";
+  fi;
 else
   ui_print "[3/4] Flashing dtbo\${SLOT} (21 stock board IDs + AVBf)...";
   write_block_img "\$AKHOME/dtbo.img" "\$DTBO_BLK" "dtbo\${SLOT}";
@@ -662,15 +716,19 @@ fi;
 
 ui_print " ";
 ui_print "==============================================";
-ui_print " Helix Tweaked 6.18 M1 flash COMPLETE (slot \${SLOT:-single})!";
-ui_print " Reboot to System (or Recovery to verify).";
+ui_print " Helix Tweaked 6.18 M2+M3 flash COMPLETE (slot \${SLOT:-single})!";
+if [ "\$DTBO_UNSIGNED_WARN" = "1" ]; then
+  ui_print " !! WARNING: Restore stock M5A dtbo.img to dtbo\${SLOT} before rebooting !!";
+else
+  ui_print " Reboot to System (or Recovery to verify).";
+fi;
 ui_print "==============================================";
 AK3EOF
 chmod 755 "$PKGROOT/anykernel.sh"
 
 # 5. Create flashable zip
 echo "=== [AK3 5/5] Creating flashable AnyKernel3 zip ==="
-ZIP_NAME="Helix-Tweaked-UMS9230-6.18-m1-r${RUN_NUMBER}-AK3.zip"
+ZIP_NAME="Helix-Tweaked-UMS9230-6.18-m2-r${RUN_NUMBER}-AK3.zip"
 ZIP_OUT="$DIST_DIR/anykernel3/$ZIP_NAME"
 if command -v zip >/dev/null 2>&1; then
   (cd "$PKGROOT" && zip -r9 -q "$ZIP_OUT" .)

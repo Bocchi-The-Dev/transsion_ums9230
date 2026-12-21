@@ -19,7 +19,7 @@ struct imsbr_packet {
 	 * Current packet length can be caculated by
 	 * blk.length - sizeof(imsbr_packet)
 	 */
-	char	packet[0];
+	char	packet[];
 };
 
 #ifdef CONFIG_SPRD_IMS_BRIDGE_TEST

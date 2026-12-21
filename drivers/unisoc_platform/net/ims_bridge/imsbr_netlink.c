@@ -195,7 +195,9 @@ static bool imsbr_get_mac_by_ipaddr(union imsbr_inet_addr *addr,
 
 	if (is_v4) {
 		pr_info("start with IP: %pI4\n", &addr->ip);
-		rt = ip_route_output(&init_net, addr->ip, 0, 0, 0);
+		rt = ip_route_output(&init_net, addr->ip, 0,
+				     inet_dsfield_to_dscp(0), 0,
+				     RT_SCOPE_UNIVERSE);
 		if (IS_ERR(rt)) {
 			pr_err("ip_route_output %lu\n",
 			       (unsigned long)(void *)rt);

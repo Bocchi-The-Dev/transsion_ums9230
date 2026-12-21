@@ -204,6 +204,12 @@ static int cts_screen_notifier_callback(struct notifier_block *nb,
 #endif
 
 #ifdef CONFIG_CTS_PM_FB_NOTIFIER
+#ifndef FB_EVENT_BLANK
+#define FB_EVENT_BLANK		0x09
+#endif
+#ifndef FB_EARLY_EVENT_BLANK
+#define FB_EARLY_EVENT_BLANK	0x10
+#endif
 static int fb_notifier_callback(struct notifier_block *nb,
 				unsigned long action, void *data)
 {
@@ -250,8 +256,7 @@ static int cts_deinit_pm_fb_notifier(struct chipone_ts_data *cts_data)
 #endif /* CONFIG_CTS_PM_FB_NOTIFIER */
 
 #ifdef CONFIG_CTS_I2C_HOST
-static int cts_driver_probe(struct i2c_client *client,
-			    const struct i2c_device_id *id)
+static int cts_driver_probe(struct i2c_client *client)
 #else
 static int cts_driver_probe(struct spi_device *client)
 #endif

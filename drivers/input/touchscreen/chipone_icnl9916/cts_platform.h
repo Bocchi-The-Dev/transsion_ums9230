@@ -5,7 +5,7 @@
 #include <asm/byteorder.h>
 #include <linux/bitops.h>
 #include <linux/ctype.h>
-#include <asm/unaligned.h>
+#include <linux/unaligned.h>
 #include <linux/kernel.h>
 #include <linux/slab.h>
 #include <linux/module.h>

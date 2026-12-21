@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Infinix Smart 8 X6525 (UMS9230 / T606) - Linux 6.18.68 GKI M1 Builder (X6525-only)
+# Infinix Smart 8 / Hot 40i / FreeYond M5A (UMS9230 / T606) - Linux 6.18.68 GKI M2+M3 Builder
 # Expected workspace layout:
 #   $ROOT_DIR/common   -> Seuj09/android_kernel_ums9230_5.15 (branch x6525-6.18)
 #   $ROOT_DIR/modules  -> symlink or copy of companion repo's bsp/modules (branch x6525-6.18)
@@ -39,6 +39,12 @@ export BSP_DTBO="ums9230-x6525-overlay"
 export TARGET_BOARD_PLATFORM="ums9230"
 export TARGET_BUILD_VARIANT="userdebug"
 export MALI_PLATFORM_NAME="qogirl6"
+export BSP_BOARD_CAMERA_MODULE_ISP_VERSION="isp2.6"
+export BSP_BOARD_CAMERA_MODULE_ISP_ADAPT_VERSION="qogirl6"
+export BSP_BOARD_CAMERA_MODULE_CPP_VERSION="lite_r6p0"
+export BSP_BOARD_CAMERA_MODULE_CSI_VERSION="receiver_r3p1"
+export BSP_BOARD_CAMERA_MODULE_DVFS="qogirl6"
+export BSP_BOARD_CAMERA_MODULE_VSP_ADAPT_VERSION="qogirl6"
 export BSP_KERNEL_BUILD_CONFIG="build.config.gki.aarch64.ums9230_"
 
 if [ "$USE_CCACHE" = "1" ] && command -v ccache >/dev/null 2>&1; then
@@ -76,6 +82,18 @@ VER="$(awk -F'= ' '/^VERSION =/{print $2; exit}' "$KERNEL_DIR/Makefile")"
 PL="$(awk -F'= ' '/^PATCHLEVEL =/{print $2; exit}' "$KERNEL_DIR/Makefile")"
 SL="$(awk -F'= ' '/^SUBLEVEL =/{print $2; exit}' "$KERNEL_DIR/Makefile")"
 EXPECTED_KREL="${VER}.${PL}.${SL}-Helix-Tweaked"
+
+# Wire built-in ReSukiSU (KernelSU) into drivers/kernelsu before config/build
+if [ -d "$KERNEL_DIR/ReSukiSU/kernel" ]; then
+  echo "=== [0/6] Wiring built-in ReSukiSU into drivers/kernelsu ==="
+  ln -sfn ../ReSukiSU/kernel "$KERNEL_DIR/drivers/kernelsu"
+  if ! grep -q 'kernelsu' "$KERNEL_DIR/drivers/Makefile"; then
+    echo 'obj-$(CONFIG_KSU) += kernelsu/' >> "$KERNEL_DIR/drivers/Makefile"
+  fi
+  if ! grep -q 'drivers/kernelsu/Kconfig' "$KERNEL_DIR/drivers/Kconfig"; then
+    sed -i '$i source "drivers/kernelsu/Kconfig"' "$KERNEL_DIR/drivers/Kconfig"
+  fi
+fi
 
 echo "=== [1/6] Configuring kernel (gki_defconfig + sprd_gki_x6525_618.fragment, target=$EXPECTED_KREL, LTO=$LTO_MODE, CCACHE=$USE_CCACHE) ==="
 cd "$KERNEL_DIR"
@@ -195,17 +213,70 @@ STAGING_DIR="$OUT_DIR/modules_staging"
 rm -rf "$STAGING_DIR"
 make "${MAKE_FLAGS[@]}" INSTALL_MOD_PATH="$STAGING_DIR" INSTALL_MOD_STRIP=1 modules_install
 
-echo "=== [4/6] Building M1 external Unisoc 6.18 modules (X6525-only: dmabufheap, gsp, dispc, omnivision_tcm, goodix, silead, mali) ==="
+echo "=== [4/6] Building M2+M3 external Unisoc 6.18 modules (universal UMS9230 stack, zero runtime patching) ==="
 find "$MODULES_DIR" -name '*.ko' -delete 2>/dev/null || true
 
-# M1 external modules in strict dependency order for KBUILD_EXTRA_SYMBOLS accumulation
+# Full universal M2 external modules in strict dependency order for KBUILD_EXTRA_SYMBOLS accumulation
 REQUIRED_EXT_MODULES=(
+  # Core DMA-BUF heaps & Display
   "kernel5.15/dmabufheap"
   "kernel5.15/display/gsp"
   "kernel5.15/display/dispc"
+  # Touchscreens (vendor_boot)
   "kernel5.15/touchscreen/odm/omnivision_tcm"
+  "kernel5.15/touchscreen/novatek_nt36528_spi"
+  "kernel5.15/touchscreen/odm/focaltech_touch"
+  # Universal Fingerprint (Goodix + Silead + Microarray)
   "kernel5.15/input/fingerprint/goodix"
   "kernel5.15/input/fingerprint/silead"
+  "kernel5.15/microarray"
+  # WCN / Wi-Fi / Bluetooth / FM / GNSS (unisoc_wcn_bsp first)
+  "kernel5.15/wcn/bsp/unisoc_wcn_bsp"
+  "kernel5.15/wcn/bluetooth/driver"
+  "kernel5.15/wcn/gnss/unisoc_gnss/gnss_common_ctl"
+  "kernel5.15/wcn/gnss/unisoc_gnss/gnss_dbg"
+  "kernel5.15/wcn/gnss/unisoc_gnss/gnss_pmnotify_ctl"
+  "kernel5.15/wcn/fm/driver"
+  "kernel5.15/wcn/wlan/wlan_combo"
+  # Camera power/DVFS + Video VPU/JPG
+  "common/camera/power"
+  "common/camera/mmdvfs"
+  "kernel5.15/video/sprd-vsp-power"
+  "kernel5.15/video/sprd-vpu"
+  "kernel5.15/video/sprd-jpg"
+  # Full Audio stack (25 modules in symbol export order)
+  "kernel5.15/audio/sprd_audio/audiomem"
+  "kernel5.15/audio/sprd_audio/agdsp_pd"
+  "kernel5.15/audio/sprd_audio/audiosipc"
+  "kernel5.15/audio/sprd_audio/audiodvfs"
+  "kernel5.15/audio/sprd_audio/audio_pipe"
+  "kernel5.15/audio/sprd_audio/audiodspdump"
+  "kernel5.15/audio/sprd_audio/audiocpboot"
+  "kernel5.15/audio/sprd_audio/mcdt/mcdt_r2p0"
+  "kernel5.15/audio/sprd_audio/audiopipe"
+  "kernel5.15/audio/sprd_audio/usb_offload"
+  "kernel5.15/audio/sprd/codec/sprd/sipa_drv_3_1_10/driver"
+  "kernel5.15/audio/sprd/codec/sprd/sipa_drv_3_1_10/tuning"
+  "kernel5.15/audio/sprd/machine/sprd_card"
+  "kernel5.15/audio/sprd/platform/platform_routing"
+  "kernel5.15/audio/sprd/platform/deepbuffer"
+  "kernel5.15/audio/sprd/platform/dmaengine_pcm"
+  "kernel5.15/audio/sprd/platform/compr_2stage_dma"
+  "kernel5.15/audio/sprd/dai/vbc/v4/vbc_dai"
+  "kernel5.15/audio/sprd/dai/vbc/v4/fe_dai"
+  "kernel5.15/audio/sprd/codec/dummy-codec"
+  "kernel5.15/audio/sprd/codec/sprd/sc2730/power_dev"
+  "kernel5.15/audio/sprd/codec/sprd/sc2730/power"
+  "kernel5.15/audio/sprd/codec/sprd/sc2730/codec"
+  "kernel5.15/audio/sprd/codec/sprd/pdm_r2p0"
+  "kernel5.15/audio/sprd/codec/sprd/ucp1301"
+  # Camera CPP, Flashlight, Sensor & ISP2.6 Core
+  "common/camera/cpp"
+  "common/camera/flash/flash_drv"
+  "common/camera/flash/aw36515"
+  "common/camera/flash/ocp81375"
+  "common/camera/sensor"
+  "common/camera/core"
 )
 
 EXTRA_SYMVERS=""
@@ -218,17 +289,22 @@ build_ext_mod() {
   local log_file="$DIST_DIR/logs/ext_${safe_name}.log"
 
   if [ ! -d "$mod_path" ]; then
-    echo "ERROR: Missing required M1 module directory: $mod_path" >&2
+    echo "ERROR: Missing required M2 module directory: $mod_path" >&2
     return 1
   fi
 
-  echo "--- Building M1 external module: $rel ---"
+  echo "--- Building M2 external module: $rel ---"
   rm -f "$mod_path"/*.mod.c "$mod_path"/*.mod.o "$mod_path"/*.mod
+  local extra_kcflags=""
+  if [[ "$rel" == *sipa_drv_3_1_10* ]]; then
+    extra_kcflags="KCFLAGS=-D__ANDROID_COMMON_KERNEL__ -Wno-frame-larger-than"
+  fi
   local cmd=(
     make "${MAKE_FLAGS[@]}"
     -j"$JOBS"
     "M=$mod_path"
     "KBUILD_EXTRA_SYMBOLS=$EXTRA_SYMVERS"
+    ${extra_kcflags:+"$extra_kcflags"}
     modules
   )
   if "${cmd[@]}" >"$log_file" 2>&1; then
@@ -250,8 +326,8 @@ for m in "${REQUIRED_EXT_MODULES[@]}"; do
   build_ext_mod "$m"
 done
 
-# Build Mali GPU (kernel5.15/gpu/natt/mali) with qogirl6 platform Kbuild variables (stock 850 MHz, simple_ondemand)
-echo "--- Building M1 Mali GPU (kernel5.15/gpu/natt/mali) ---"
+# Build Mali GPU (kernel5.15/gpu/natt/mali) with qogirl6 platform Kbuild variables (Tier-2 900 MHz @ 850mV OC + safe 850 MHz fallback)
+echo "--- Building M2+M3 Mali GPU (kernel5.15/gpu/natt/mali) ---"
 MALI_DIR="$MODULES_DIR/kernel5.15/gpu/natt/mali"
 MALI_LOG="$DIST_DIR/logs/ext_gpu_natt_mali.log"
 if [ ! -d "$MALI_DIR" ]; then
@@ -393,7 +469,7 @@ vb_seeds = [
     "sprd_tcpm", "sc27xx_typec", "sc27xx_pd", "musb_hdrc", "musb_sprd",
     "sprd-dma", "unisoc-iommu", "ion_ipc_trusty", "sprd-dmabuf", "cma_heap", "system_heap",
     "apsys-dvfs", "sprd-gsp", "sprd-drm",
-    "omnivision_tcm-modules",
+    "omnivision_tcm-modules", "novatek_nt36528_spi_ts", "focaltech_touch-modules", "chipone_icnl9916",
     "sprd_battery_info", "sc27xx_fuel_gauge", "aw32257_charger", "sc76930_charger",
     "bq2560x-charger", "eta6937-charger", "sc27xx_fast_charger", "sprd-charger-manager",
     "zsmalloc", "zram",
@@ -491,6 +567,8 @@ charger_load = closed_subset([
 
 cali_load = closed_subset([
     "leds-sc27xx-bltc", "sc27xx_tsensor_thermal", "sprd_thermal",
+    "unisoc_wcn_bsp", "sprd_wlan_combo", "sprdbt_tty", "sprd_fm",
+    "unisoc_gnss_common_ctl_all", "sprd_audio_usb_offload",
 ], vd_set)
 
 def write_list(path, items):
@@ -582,6 +660,13 @@ for req_y in (
     "CONFIG_CGROUP_PIDS=y",
     "CONFIG_OVERLAY_FS=y",
     "CONFIG_SPRD_SENSOR_HUB=m",
+    "CONFIG_SPRD_IMS_BRIDGE=m",
+    "CONFIG_TOUCHSCREEN_CHIPONE_ICNL9916=m",
+    "CONFIG_CFG80211=m",
+    "CONFIG_RFKILL=m",
+    "CONFIG_BT=m",
+    "CONFIG_PULSECORE=y",
+    "CONFIG_KSU=y",
 ):
     assert req_y in ik_lines, f"CRITICAL IKCONFIG mismatch: missing {req_y}"
 for req_off in (
@@ -590,6 +675,7 @@ for req_off in (
     "CONFIG_KVM",
     "CONFIG_MODULE_SIG_PROTECT",
     "CONFIG_SPRD_IMS_BRIDGE_TRANSIT",
+    "CONFIG_UBSAN_TRAP",
     "CONFIG_WERROR",
 ):
     assert f"{req_off}=y" not in ik_lines and f"{req_off}=m" not in ik_lines, \
@@ -680,28 +766,57 @@ for path, exp_cnt, check_entries in [
             assert eid == exp_id and erev == 0 and (c0, c1, c2, c3) == (0, 0, 0, 0), f"Bad entry[{idx}] in {path}"
             assert struct.unpack(">I", b[fo:fo+4])[0] == 0xd00dfeed, f"Bad FDT magic in {path}"
 
-# 3. Verify M1 vendor_boot and vendor_dlkm module completeness (X6525-only)
-m1_vb_required = (
+# 3. Verify M2+M3 vendor_boot and vendor_dlkm module completeness & zero duplicate WCN/GNSS
+m2_vb_required = (
     "sprd-pmic-spi.ko", "sc2730-regulator.ko", "sdhci-sprd.ko",
     "aw32257_charger.ko", "sc76930_charger.ko", "bq2560x-charger.ko",
     "eta6937-charger.ko", "sc27xx_fast_charger.ko", "sysdump.ko",
     "sprd_usbpinmux.ko", "extcon-usb-gpio.ko", "sprd_power_manager.ko",
     "sprd-dmabuf.ko", "sprd-gsp.ko", "sprd-drm.ko", "unisoc_mm_reclaim.ko",
-    "musb_sprd.ko", "omnivision_tcm-modules.ko", "thermal-generic-adc.ko",
+    "musb_sprd.ko", "omnivision_tcm-modules.ko", "novatek_nt36528_spi_ts.ko",
+    "focaltech_touch-modules.ko", "chipone_icnl9916.ko", "thermal-generic-adc.ko",
     "sprd_trng.ko",
 )
-for req in m1_vb_required:
-    assert req in vb_set, f"CRITICAL: M1 module {req} missing from vendor_boot!"
-assert ("ufs_sprd.ko" in vb_set) or ("ufs-sprd.ko" in vb_set), "CRITICAL: M1 UFS module missing from vendor_boot!"
+for req in m2_vb_required:
+    assert req in vb_set, f"CRITICAL: M2 module {req} missing from vendor_boot!"
+assert ("ufs_sprd.ko" in vb_set) or ("ufs-sprd.ko" in vb_set), "CRITICAL: M2 UFS module missing from vendor_boot!"
 assert vb_load.index("sc27xx_adc.ko") < vb_load.index("thermal-generic-adc.ko") < vb_load.index("sprd-charger-manager.ko"), \
     "CRITICAL: vendor_boot/modules.load must order sc27xx_adc.ko -> thermal-generic-adc.ko -> sprd-charger-manager.ko!"
 
-m1_vd_required = (
+# Zero duplicate in-tree WCN/GNSS modules (must come exclusively from external wcn/ modules)
+for dup in ("wcn_bsp.ko", "gnss_common_ctl_all.ko", "gnss_dbg.ko", "gnss_pmnotify_ctl.ko"):
+    assert dup not in all_mods, f"CRITICAL: Duplicate in-tree WCN/GNSS module {dup} present!"
+
+m2_vd_required = (
+    # GPU & Thermal
     "mali_kbase.ko", "sprd_thermal.ko", "sprd_thermal_ctl.ko",
-    "sensorhub.ko", "goodix_fp.ko", "silead_fp.ko",
+    # Universal Fingerprint (Goodix + Silead + Microarray)
+    "goodix_fp.ko", "silead_fp.ko", "microarray_fp.ko",
+    # In-Tree Sensorhub & IMS Bridge
+    "sensorhub.ko", "ims_bridge.ko",
+    # WCN / Wi-Fi / BT / FM / GNSS (cfg80211 + 7 external WCN mods)
+    "cfg80211.ko", "unisoc_wcn_bsp.ko", "sprd_wlan_combo.ko",
+    "sprdbt_tty.ko", "sprd_fm.ko",
+    "unisoc_gnss_common_ctl_all.ko", "unisoc_gnss_dbg.ko", "unisoc_gnss_pmnotify_ctl.ko",
+    # Camera & Flashlight (8 mods)
+    "sprd_camsys_pw_domain.ko", "mmdvfs.ko", "sprd_cpp.ko",
+    "sprd_flash_drv.ko", "flash_ic_aw36515.ko", "flash_ic_ocp81375.ko",
+    "sprd_sensor.ko", "sprd_camera.ko",
+    # Video VPU & JPG (3 mods)
+    "sprd-vsp-pw-domain.ko", "vpu.ko", "jpg.ko",
+    # Full Audio Stack (25 mods)
+    "audio_mem.ko", "agdsp_pd.ko", "audio_sipc.ko", "sprd_audcp_dvfs.ko",
+    "sprd_apipe.ko", "audio-dsp-dump.ko", "sprd_audcp_boot.ko", "mcdt_hw_r2p0.ko",
+    "audio-pipe.ko", "sprd_audio_usb_offload.ko",
+    "snd-soc-sipa.ko", "snd-soc-sipa-tuning.ko", "snd-soc-sprd-card.ko",
+    "sprd-platform-pcm-routing.ko", "sprd-deepbuffer.ko", "sprd-dmaengine-pcm.ko",
+    "sprd-compr-2stage-dma.ko", "snd-soc-sprd-vbc-v4.ko", "snd-soc-sprd-vbc-fe.ko",
+    "snd-soc-sprd-dummy-codec.ko", "snd-soc-sprd-codec-sc2730-power-dev.ko",
+    "snd-soc-sprd-codec-sc2730-power.ko", "snd-soc-sprd-codec-sc2730.ko",
+    "snd-soc-sprd-pdm-r2p0.ko", "snd-soc-sprd-pa-ucp1301.ko",
 )
-for req in m1_vd_required:
-    assert req in vd_set, f"CRITICAL: M1 module {req} missing from vendor_dlkm!"
+for req in m2_vd_required:
+    assert req in vd_set, f"CRITICAL: M2 module {req} missing from vendor_dlkm!"
 
 assert vd_load.index("sprd_thermal.ko") < vd_load.index("sprd_thermal_ctl.ko") < vd_load.index("mali_kbase.ko"), \
     "CRITICAL: vendor_dlkm/modules.load must order sprd_thermal.ko -> sprd_thermal_ctl.ko -> mali_kbase.ko!"
@@ -755,17 +870,14 @@ FCEOF
     || mkfs.erofs -zlz4 -T 0 --all-root --file-contexts="$VD_FC" "$DIST_DIR/vendor_dlkm/vendor_dlkm.img" "$VD_IMG_ROOT"
   python3 -c 'import sys; d=open(sys.argv[1],"rb").read(); assert b"u:object_r:vendor_file:s0" in d, "vendor_dlkm.img missing SELinux label!"' "$DIST_DIR/vendor_dlkm/vendor_dlkm.img"
   VD_SZ=$(stat -c%s "$DIST_DIR/vendor_dlkm/vendor_dlkm.img")
-  echo "Built SELinux-labeled EROFS vendor_dlkm.img: $VD_SZ bytes (M5A informational cap = 7290880 bytes; X6525 cap = 9555968 bytes)"
+  echo "Built SELinux-labeled EROFS vendor_dlkm.img: $VD_SZ bytes (FreeYond M5A hard cap = 7290880 bytes; X6525 cap = 9555968 bytes)"
   if [ "$VD_SZ" -gt 7290880 ]; then
-    echo "INFO [M1]: vendor_dlkm.img ($VD_SZ bytes) exceeds FreeYond M5A 7.29 MiB cap (7290880 bytes) — informational in M1, enforced in M2."
-  fi
-  if [ "$VD_SZ" -gt 9555968 ]; then
-    echo "ERROR: vendor_dlkm.img ($VD_SZ bytes) exceeds X6525 vendor_dlkm partition cap (9555968 bytes)!" >&2
+    echo "ERROR: vendor_dlkm.img ($VD_SZ bytes) exceeds FreeYond M5A 7.29 MiB partition cap (7290880 bytes)!" >&2
     exit 1
   fi
 fi
 
-echo "=== [6/6] Writing M1 build summary ==="
+echo "=== [6/6] Writing M2+M3 build summary ==="
 TOTAL_KO="$(ls -1 "$DIST_DIR/modules/all"/*.ko 2>/dev/null | wc -l)"
 VB_KO="$(ls -1 "$DIST_DIR/modules/vendor_boot"/*.ko 2>/dev/null | wc -l)"
 VD_KO="$(ls -1 "$DIST_DIR/modules/vendor_dlkm"/*.ko 2>/dev/null | wc -l)"

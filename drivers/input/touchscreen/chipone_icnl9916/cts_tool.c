@@ -1191,7 +1191,7 @@ static long cts_tool_ioctl(struct file *file, unsigned int cmd,
 }
 
 static const struct proc_ops cts_tool_fops = {
-    .proc_lseek = no_llseek,
+    .proc_lseek = noop_llseek,
     .proc_open = cts_tool_open,
     .proc_read = cts_tool_read,
     .proc_write = cts_tool_write,

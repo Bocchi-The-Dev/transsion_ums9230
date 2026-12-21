@@ -690,12 +690,12 @@ int cts_plat_spi_setup(struct cts_platform_data *pdata)
 {
     int ret;
 
-    pdata->spi_client->chip_select = 0;
+    spi_set_chipselect(pdata->spi_client, 0, 0);
     pdata->spi_client->mode = SPI_MODE_0;
     pdata->spi_client->bits_per_word = 8;
     pdata->spi_client->max_speed_hz = pdata->spi_speed * 1000u;
 
-    cts_info("chip_select  :%d", pdata->spi_client->chip_select);
+    cts_info("chip_select  :%d", spi_get_chipselect(pdata->spi_client, 0));
     cts_info("spi_mode     :%d", pdata->spi_client->mode);
     cts_info("bits_per_word:%d", pdata->spi_client->bits_per_word);
 

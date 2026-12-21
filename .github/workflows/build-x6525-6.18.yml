@@ -1,4 +1,4 @@
-name: Build X6525 UMS9230 6.18 GKI M1
+name: Build X6525 UMS9230 6.18 GKI M2+M3
 
 on:
   push:
@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       lto:
-        description: "Clang LTO mode (none for M1 bringup, thin/full later)"
+        description: "Clang LTO mode (none for bringup, thin/full later)"
         required: false
         default: "none"
         type: choice
@@ -52,6 +52,14 @@ jobs:
           ref: x6525-6.18
           path: companion
           fetch-depth: 1
+
+      - name: Checkout ReSukiSU (full git history for version detection)
+        uses: actions/checkout@v4
+        with:
+          repository: ReSukiSU/ReSukiSU
+          ref: main
+          path: common/ReSukiSU
+          fetch-depth: 0
 
       - name: Link companion bsp/modules and kernel5.15 layout
         run: |
@@ -109,7 +117,7 @@ jobs:
             -o tools/mkdtboimg.py
           ls -la tools/mkdtboimg.py
 
-      - name: Build X6525 6.18.68 GKI M1 + DTBs + Vendor Modules
+      - name: Build UMS9230 6.18.68 GKI M2+M3 + DTBs + Universal Vendor Modules
         env:
           ROOT_DIR: ${{ github.workspace }}
           KERNEL_DIR: ${{ github.workspace }}/common
@@ -123,7 +131,7 @@ jobs:
           chmod +x common/scripts/build_x6525_618.sh
           common/scripts/build_x6525_618.sh
 
-      - name: Package X6525 AnyKernel3 flashable zip
+      - name: Package universal AnyKernel3 flashable zip
         if: ${{ inputs.dtbo_only != true }}
         env:
           ROOT_DIR: ${{ github.workspace }}
@@ -164,7 +172,7 @@ jobs:
         if: ${{ success() && inputs.dtbo_only != true }}
         uses: actions/upload-artifact@v4
         with:
-          name: Helix-Tweaked-UMS9230-6.18-m1-AK3-${{ github.run_number }}
+          name: Helix-Tweaked-UMS9230-6.18-m2-AK3-${{ github.run_number }}
           path: dist/anykernel3/
           retention-days: 14
 

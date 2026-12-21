@@ -964,7 +964,7 @@ slow_path:
 	return err;
 
 fail_toobig:
-	if (skb->sk && dst_allfrag(skb_dst(skb)))
+	if (skb->sk && dst_feature(skb_dst(skb), RTAX_FEATURE_ALLFRAG))
 		sk_gso_disable(skb->sk);
 
 	skb->dev = skb_dst(skb)->dev;

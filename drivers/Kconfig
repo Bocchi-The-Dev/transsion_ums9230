@@ -255,4 +255,6 @@ source "drivers/unisoc_platform/Kconfig"
 
 source "drivers/trusty/Kconfig"
 
+source "drivers/pulsecore/Kconfig"
+
 endmenu

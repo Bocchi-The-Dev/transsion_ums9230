@@ -114,7 +114,7 @@ int imsbr_build_cmd(const char *cmd, struct sblock *blk,
 
 	_msg.imsbr_version = IMSBR_MSG_VERSION;
 	_msg.imsbr_paylen = paylen;
-	strlcpy(_msg.imsbr_cmd, cmd, IMSBR_CMD_MAXSZ);
+	strscpy(_msg.imsbr_cmd, cmd, IMSBR_CMD_MAXSZ);
 
 	unalign_memcpy(blk->addr, &_msg, sizeof(_msg));
 

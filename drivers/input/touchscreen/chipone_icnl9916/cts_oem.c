@@ -1002,7 +1002,7 @@ static const struct proc_ops gesture_switch_proc_fops = {
     .proc_open		= gesture_switch_proc_open,
     .proc_read		= gesture_switch_proc_read,
     .proc_write		= gesture_switch_proc_write,
-    .proc_lseek		= no_llseek,
+    .proc_lseek		= noop_llseek,
 };
 
 static int edge_switch_proc_open(struct inode *inode, struct file *file)
@@ -1131,7 +1131,7 @@ static const struct proc_ops edge_switch_proc_fops = {
     .proc_open		= edge_switch_proc_open,
     .proc_read		= edge_switch_proc_read,
     .proc_write		= edge_switch_proc_write,
-    .proc_lseek		= no_llseek,
+    .proc_lseek		= noop_llseek,
 };
 
 static int cts_rawdata_show(struct seq_file *m, void *v)

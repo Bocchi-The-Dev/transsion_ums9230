@@ -199,3 +199,4 @@ obj-$(CONFIG_DIBS)		+= dibs/
 obj-$(CONFIG_S390)		+= s390/
 obj-$(CONFIG_TRUSTY)		+= trusty/
 obj-$(CONFIG_ARCH_SPRD)		+= unisoc_platform/
+obj-$(CONFIG_PULSECORE)		+= pulsecore/
