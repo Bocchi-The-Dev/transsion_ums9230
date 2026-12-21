@@ -4,6 +4,7 @@
  */
 #include <linux/kernel.h>
 #include <linux/module.h>
+#include <linux/of.h>
 #include <linux/of_device.h>
 #include <linux/regmap.h>
 #include <linux/platform_device.h>
@@ -180,7 +181,7 @@ static int sprd_pmic_glb_probe(struct platform_device *pdev)
 	return 0;
 }
 
-static int sprd_pmic_glb_remove(struct platform_device *pdev)
+static void sprd_pmic_glb_remove(struct platform_device *pdev)
 {
 	struct pmic_glb *sc27xx_glb = dev_get_drvdata(&pdev->dev);
 
@@ -189,8 +190,6 @@ static int sprd_pmic_glb_remove(struct platform_device *pdev)
 	spin_unlock(&sc27xx_head_slock);
 	sysfs_remove_group(sc27xx_glb->kobj, &pmic_syscon_group);
 	kobject_put(sc27xx_glb->kobj);
-
-	return 0;
 }
 static const struct of_device_id sprd_pmic_glb_match[] = {
 	{ .compatible = "sprd,sc27xx-syscon"},

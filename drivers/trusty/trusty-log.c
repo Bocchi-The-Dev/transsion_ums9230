@@ -17,6 +17,7 @@
 #include <linux/platform_device.h>
 #include <linux/mod_devicetable.h>
 #include <linux/notifier.h>
+#include <linux/panic_notifier.h>
 #include <linux/slab.h>
 #include <linux/mm.h>
 #include <linux/module.h>
@@ -38,7 +39,6 @@
 #define TRUSTY_LOG_DEFAULT_SIZE (PAGE_SIZE * 32)
 #define TRUSTY_LOG_MAX_SIZE (PAGE_SIZE * 32)
 #define TRUSTY_LINE_BUFFER_SIZE 256
-extern struct atomic_notifier_head panic_notifier_list;
 
 /*
  * The "log_to_dmesg" parameter can have three values: "never", "always",
@@ -633,8 +633,8 @@ static int trusty_log_sfile_dev_open(struct inode *inode, struct file *file)
 	return 0;
 }
 
-static unsigned int trusty_log_sfile_dev_poll(struct file *filp,
-					      struct poll_table_struct *wait)
+static __poll_t trusty_log_sfile_dev_poll(struct file *filp,
+					  struct poll_table_struct *wait)
 {
 	struct seq_file *sfile;
 	struct trusty_log_sfile *lb;
@@ -1157,7 +1157,7 @@ error_alloc_state:
 	return result;
 }
 
-static int trusty_log_remove(struct platform_device *pdev)
+static void trusty_log_remove(struct platform_device *pdev)
 {
 	struct trusty_log_state *s = platform_get_drvdata(pdev);
 
@@ -1176,8 +1176,6 @@ static int trusty_log_remove(struct platform_device *pdev)
 	kfree(s);
 
 	sysfs_remove_group(&pdev->dev.kobj, &trusty_log_attr_group);
-
-	return 0;
 }
 
 static const struct of_device_id trusty_test_of_match[] = {

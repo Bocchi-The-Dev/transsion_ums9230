@@ -23,13 +23,16 @@
 #include <linux/kmsg_dump.h>
 #include <linux/uio.h>
 #include <linux/time.h>
+#include <linux/vmalloc.h>
 #ifdef CONFIG_UNISOC_LOGBUF_VH
 #include <trace/hooks/logbuf.h>
+#include "../../../kernel/printk/printk_ringbuffer.h"
 #endif
 #include "unisoc_sysdump.h"
+#ifdef CONFIG_MTD
 #include <uapi/mtd/ubi-user.h>
 #include <../drivers/mtd/ubi/ubi.h>
-#include "../../../kernel/printk/printk_ringbuffer.h"
+#endif
 #include "unisoc_vmcoreinfo.h"
 
 static bool __maybe_unused log_buf_get;
@@ -259,6 +262,7 @@ static int write_data_to_partition(struct file *filp, char *buf, size_t buf_size
 	iov.iov_base = (void *)buf;
 	iov.iov_len = buf_size;
 
+	memset(&kiocb, 0, sizeof(kiocb));
 	kiocb.ki_filp = filp;
 	kiocb.ki_flags = IOCB_DSYNC;
 	kiocb.ki_pos = offset;
@@ -367,12 +371,12 @@ void shutdown_save_log_to_partition(char *time, char *reason)
 }
 EXPORT_SYMBOL(shutdown_save_log_to_partition);
 static void last_kmsg_handler(struct kmsg_dumper *dumper,
-		enum kmsg_dump_reason reason)
+		struct kmsg_dump_detail *detail)
 {
 	const char *why;
 
 	shutdown_save_log_flag = 0;
-	why = kmsg_dump_reason(reason);
+	why = kmsg_dump_reason(detail->reason);
 	if (kmsg_buf == NULL) {
 		pr_err("no available buf, do nothing!\n");
 	} else {

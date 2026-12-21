@@ -9,9 +9,11 @@
 #include <linux/delay.h>
 #include <linux/devfreq.h>
 #include <linux/fs.h>
+#include <linux/kthread.h>
 #include <linux/list.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
+#include <linux/of.h>
 #include <linux/of_device.h>
 #include <linux/panic_notifier.h>
 #include <linux/platform_device.h>

@@ -8,7 +8,9 @@
 #include <linux/fs.h>		/* everything... */
 #include <linux/kernel.h>	/* pr_notice() */
 #include <linux/kmsg_dump.h>
+#include <linux/kthread.h>
 #include <linux/math.h>
+#include <linux/module.h>
 #include <linux/proc_fs.h>
 #include <linux/reboot.h>
 #include <linux/rtc.h>

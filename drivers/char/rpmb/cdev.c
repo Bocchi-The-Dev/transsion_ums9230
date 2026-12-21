@@ -19,7 +19,7 @@
 #include <linux/slab.h>
 #include <linux/capability.h>
 
-#include <linux/rpmb.h>
+#include <linux/sprd_rpmb.h>
 
 #include "rpmb-cdev.h"
 
@@ -40,9 +40,9 @@ static dev_t rpmb_devt;
  */
 static int rpmb_open(struct inode *inode, struct file *fp)
 {
-	struct rpmb_dev *rdev;
+	struct sprd_rpmb_dev *rdev;
 
-	rdev = container_of(inode->i_cdev, struct rpmb_dev, cdev);
+	rdev = container_of(inode->i_cdev, struct sprd_rpmb_dev, cdev);
 
 	/* the rpmb is single open! */
 	if (test_and_set_bit(RPMB_DEV_OPEN, &rdev->status))
@@ -67,7 +67,7 @@ static int rpmb_open(struct inode *inode, struct file *fp)
  */
 static int rpmb_release(struct inode *inode, struct file *fp)
 {
-	struct rpmb_dev *rdev = fp->private_data;
+	struct sprd_rpmb_dev *rdev = fp->private_data;
 
 	clear_bit(RPMB_DEV_OPEN, &rdev->status);
 
@@ -82,7 +82,7 @@ static int rpmb_release(struct inode *inode, struct file *fp)
  *
  * Return: 0 on success, <0 on error
  */
-static int rpmb_cmd_copy_from_user(struct rpmb_cmd *cmd,
+static int rpmb_cmd_copy_from_user(struct sprd_rpmb_cmd *cmd,
 				   struct rpmb_ioc_cmd __user *ucmd)
 {
 	size_t sz;
@@ -123,7 +123,7 @@ static int rpmb_cmd_copy_from_user(struct rpmb_cmd *cmd,
  * Return: 0 on success, <0 on error
  */
 static int rpmb_cmd_copy_to_user(struct rpmb_ioc_cmd __user *ucmd,
-				 struct rpmb_cmd *cmd)
+				 struct sprd_rpmb_cmd *cmd)
 {
 	size_t sz;
 	u64 frames_ptr;
@@ -150,11 +150,11 @@ static int rpmb_cmd_copy_to_user(struct rpmb_ioc_cmd __user *ucmd,
  *
  * Return: 0 on success, <0 on error
  */
-static long rpmb_ioctl_seq_cmd(struct rpmb_dev *rdev,
+static long rpmb_ioctl_seq_cmd(struct sprd_rpmb_dev *rdev,
 			       struct rpmb_ioc_seq_cmd __user *ptr)
 {
 	__u64 ncmds;
-	struct rpmb_cmd *cmds = NULL;
+	struct sprd_rpmb_cmd *cmds = NULL;
 	struct rpmb_ioc_cmd __user *ucmds;
 
 	int i;
@@ -185,7 +185,7 @@ static long rpmb_ioctl_seq_cmd(struct rpmb_dev *rdev,
 			goto out1;
 	}
 
-	ret = rpmb_cmd_seq(rdev, cmds, ncmds);
+	ret = sprd_rpmb_cmd_seq(rdev, cmds, ncmds);
 	if (ret)
 		goto out;
 
@@ -212,10 +212,10 @@ out1:
  *
  * Return: 0 on success; < 0 on error
  */
-static long rpmb_ioctl_req_cmd(struct rpmb_dev *rdev,
+static long rpmb_ioctl_req_cmd(struct sprd_rpmb_dev *rdev,
 			       struct rpmb_ioc_req_cmd __user *ptr)
 {
-	struct rpmb_data rpmbd;
+	struct sprd_rpmb_data rpmbd;
 	u64 req_type;
 	int ret;
 
@@ -238,7 +238,7 @@ static long rpmb_ioctl_req_cmd(struct rpmb_dev *rdev,
 	if (ret)
 		goto out;
 
-	ret = rpmb_cmd_req(rdev, &rpmbd);
+	ret = sprd_rpmb_cmd_req(rdev, &rpmbd);
 	if (ret)
 		goto out;
 
@@ -261,7 +261,7 @@ out:
  */
 static long rpmb_ioctl(struct file *fp, unsigned int cmd, unsigned long arg)
 {
-	struct rpmb_dev *rdev = fp->private_data;
+	struct sprd_rpmb_dev *rdev = fp->private_data;
 	void __user *ptr = (void __user *)arg;
 
 	switch (cmd) {
@@ -294,7 +294,7 @@ static const struct file_operations rpmb_fops = {
 	.llseek         = noop_llseek,
 };
 
-void rpmb_cdev_prepare(struct rpmb_dev *rdev)
+void rpmb_cdev_prepare(struct sprd_rpmb_dev *rdev)
 {
 	rdev->dev.devt = MKDEV(MAJOR(rpmb_devt), rdev->id);
 	rdev->cdev.owner = THIS_MODULE;
@@ -302,7 +302,7 @@ void rpmb_cdev_prepare(struct rpmb_dev *rdev)
 }
 EXPORT_SYMBOL_GPL(rpmb_cdev_prepare);
 
-void rpmb_cdev_add(struct rpmb_dev *rdev)
+void rpmb_cdev_add(struct sprd_rpmb_dev *rdev)
 {
 	int ret = 0;
 
@@ -312,7 +312,7 @@ void rpmb_cdev_add(struct rpmb_dev *rdev)
 }
 EXPORT_SYMBOL_GPL(rpmb_cdev_add);
 
-void rpmb_cdev_del(struct rpmb_dev *rdev)
+void rpmb_cdev_del(struct sprd_rpmb_dev *rdev)
 {
 	if (rdev->dev.devt)
 		cdev_del(&rdev->cdev);

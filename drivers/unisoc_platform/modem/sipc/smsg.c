@@ -1006,7 +1006,7 @@ int smsg_init_debug(void)
 		pr_err("Failed to add smsg cdev\n");
 		goto free_devno;
 	}
-	smsg_class = class_create(THIS_MODULE, "smsg");
+	smsg_class = class_create("smsg");
 	if (IS_ERR(smsg_class)) {
 		rval = PTR_ERR(smsg_class);
 		pr_err("Failed to create smsg class\n");

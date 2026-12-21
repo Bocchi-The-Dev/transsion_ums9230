@@ -1419,12 +1419,34 @@ DEFINE_SIMPLE_PROP(pwms, "pwms", "#pwm-cells")
 DEFINE_SIMPLE_PROP(resets, "resets", "#reset-cells")
 DEFINE_SIMPLE_PROP(leds, "leds", NULL)
 DEFINE_SIMPLE_PROP(backlight, "backlight", NULL)
-DEFINE_SIMPLE_PROP(panel, "panel", NULL)
 DEFINE_SIMPLE_PROP(msi_parent, "msi-parent", "#msi-cells")
 DEFINE_SIMPLE_PROP(post_init_providers, "post-init-providers", NULL)
 DEFINE_SIMPLE_PROP(access_controllers, "access-controllers", "#access-controller-cells")
 DEFINE_SIMPLE_PROP(pses, "pses", "#pse-cells")
 DEFINE_SIMPLE_PROP(power_supplies, "power-supplies", NULL)
+
+static struct device_node *parse_panel(struct device_node *np,
+				       const char *prop_name, int index)
+{
+	struct device_node *sup;
+
+	sup = parse_prop_cells(np, prop_name, index, "panel", NULL);
+	if (!sup)
+		return NULL;
+
+	/*
+	 * Unisoc touch nodes reference compat-less /lcds/lcd_* data nodes in
+	 * "panel = <&lcd_a &lcd_b ...>". Check "compatible" directly on sup
+	 * (do not walk ancestors to "/") so fw_devlink does not permanently
+	 * defer touch probe.
+	 */
+	if (!of_find_property(sup, "compatible", NULL)) {
+		of_node_put(sup);
+		return NULL;
+	}
+
+	return sup;
+}
 DEFINE_SUFFIX_PROP(regulators, "-supply", NULL)
 DEFINE_SUFFIX_PROP(gpio, "-gpio", "#gpio-cells")
 

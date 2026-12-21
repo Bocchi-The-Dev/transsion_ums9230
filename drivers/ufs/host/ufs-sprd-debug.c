@@ -8,8 +8,9 @@
 
 #include <linux/err.h>
 #include <linux/string.h>
-#include <asm/unaligned.h>
+#include <linux/unaligned.h>
 #include <linux/proc_fs.h>
+#include <linux/seq_file.h>
 #include <linux/panic_notifier.h>
 #include <linux/sched/clock.h>
 #include <scsi/scsi_cmnd.h>
@@ -121,7 +122,9 @@ void sprd_ufs_print_err_cnt(struct ufs_hba *hba)
 static void sprd_ufs_cmd_record(struct ufs_hba *hba, enum ufs_event_list event,
 			int idx, unsigned int tag)
 {
+#ifdef CONFIG_SCSI_UFS_CRYPTO
 	u32 crypto;
+#endif
 	struct ufshcd_lrb *lrbp = &hba->lrb[tag];
 	struct scsi_cmnd *cmd;
 	struct request *rq;
@@ -157,11 +160,11 @@ static void sprd_ufs_cmd_record(struct ufs_hba *hba, enum ufs_event_list event,
 			uei[idx].pkg.ci.time_cost = lrbp->compl_time_stamp - lrbp->issue_time_stamp;
 			/* response info */
 			uei[idx].pkg.ci.ocs =
-				le32_to_cpu(lrbp->utr_descriptor_ptr->header.dword_2) & MASK_OCS;
+				lrbp->utr_descriptor_ptr->header.ocs & MASK_OCS;
 			uei[idx].pkg.ci.trans_type =
-				be32_to_cpu(lrbp->ucd_rsp_ptr->header.dword_0) >> 24;
+				lrbp->ucd_rsp_ptr->header.transaction_code;
 			uei[idx].pkg.ci.scsi_stat =
-				be32_to_cpu(lrbp->ucd_rsp_ptr->header.dword_1) & MASK_SCSI_STATUS;
+				lrbp->ucd_rsp_ptr->header.status;
 			uei[idx].pkg.ci.sd_size = min_t(int, UFS_SENSE_SIZE,
 				be16_to_cpu(lrbp->ucd_rsp_ptr->sr.sense_data_len));
 			if (uei[idx].pkg.ci.sd_size)
@@ -170,8 +173,7 @@ static void sprd_ufs_cmd_record(struct ufs_hba *hba, enum ufs_event_list event,
 		} else {
 			/* inline crypto info */
 #ifdef CONFIG_SCSI_UFS_CRYPTO
-			crypto = le32_to_cpu(lrbp->utr_descriptor_ptr->header.dword_0) &
-				UTP_REQ_DESC_CRYPTO_ENABLE_CMD;
+			crypto = lrbp->utr_descriptor_ptr->header.enable_crypto;
 			uei[idx].pkg.ci.crypto_en = crypto ? 1 : 0;
 
 			if (event == UFS_TRACE_SEND) {
@@ -189,8 +191,7 @@ static void sprd_ufs_cmd_record(struct ufs_hba *hba, enum ufs_event_list event,
 				uei[idx].pkg.ci.deadline = rq->deadline;
 			}
 		}
-	} else if (lrbp->command_type == UTP_CMD_TYPE_DEV_MANAGE ||
-		   lrbp->command_type == UTP_CMD_TYPE_UFS_STORAGE) {
+	} else if (lrbp->command_type == UTP_CMD_TYPE_UFS_STORAGE) {
 		uei[idx].pkg.dmi.tag = tag;
 		uei[idx].pkg.dmi.lun = lrbp->lun;
 
@@ -199,7 +200,7 @@ static void sprd_ufs_cmd_record(struct ufs_hba *hba, enum ufs_event_list event,
 				lrbp->compl_time_stamp - lrbp->issue_time_stamp;
 			/* response info */
 			uei[idx].pkg.dmi.ocs =
-				le32_to_cpu(lrbp->utr_descriptor_ptr->header.dword_2) & MASK_OCS;
+				lrbp->utr_descriptor_ptr->header.ocs & MASK_OCS;
 			memcpy(&uei[idx].pkg.dmi.rsp, lrbp->ucd_rsp_ptr,
 			       sizeof(struct utp_upiu_rsp));
 		} else {
@@ -361,7 +362,7 @@ static void ufs_sprd_dump_dm_event(struct seq_file *m, char **dump_pos,
 		uei[ptr].pkg.dmi.req.qr.selector);
 	} else if (event == UFS_TRACE_DEV_COMPLETED) {
 		transaction_type =
-			be32_to_cpu(uei[ptr].pkg.dmi.rsp.header.dword_0) >> 24;
+			uei[ptr].pkg.dmi.rsp.header.transaction_code;
 		PRINT_SWITCH(m, dump_pos,
 "opc:0x%2x,tag:%2d,lun:0x%2x,idn:0x%x,idx:0x%x,sel:0x%x,LAT:%lluns,OCS:0x%2x,TT:0x%2x,query_rsp:%4d\n",
 		uei[ptr].pkg.dmi.rsp.qr.opcode,
@@ -374,8 +375,7 @@ static void ufs_sprd_dump_dm_event(struct seq_file *m, char **dump_pos,
 		uei[ptr].pkg.dmi.ocs,
 		transaction_type,
 		transaction_type == UPIU_TRANSACTION_QUERY_RSP ?
-			(int)((be32_to_cpu(uei[ptr].pkg.dmi.rsp.header.dword_1) &
-				MASK_RSP_UPIU_RESULT) >> UPIU_RSP_CODE_OFFSET) : -1);
+			(int)uei[ptr].pkg.dmi.rsp.header.response : -1);
 	}
 }
 
@@ -554,9 +554,6 @@ static void ufs_sprd_base_info_dump(struct seq_file *m, char **dump_pos)
 			"last_hibern8_exit_tstamp at %lld us, hibern8_exit_cnt=%d\n",
 			ktime_to_us(hba->ufs_stats.last_hibern8_exit_tstamp),
 			hba->ufs_stats.hibern8_exit_cnt);
-	PRINT_SWITCH(m, dump_pos, "last intr at %lld us, last intr status=0x%x\n",
-			ktime_to_us(hba->ufs_stats.last_intr_ts),
-			hba->ufs_stats.last_intr_status);
 	PRINT_SWITCH(m, dump_pos, "error handling flags=0x%x, req. abort count=%d\n",
 			hba->eh_flags, hba->req_abort_count);
 	PRINT_SWITCH(m, dump_pos, "hba->ufs_version=0x%x, Host capabilities=0x%x, caps=0x%x\n",
@@ -940,7 +937,7 @@ err:
 }
 EXPORT_SYMBOL_GPL(ufs_sprd_dbg_regs_hist_register);
 
-void ufs_sprd_dbg_regs_hist_dump(void)
+static void ufs_sprd_dbg_regs_hist_dump(void)
 {
 	char *dump_ptr = ufs_dbg_hist_dump_buffer;
 	char **dump_pos = &dump_ptr;
@@ -1133,7 +1130,12 @@ int ufs_sprd_debug_init(struct ufs_hba *hba)
 	hba_tmp = hba;
 
 	/* UFS eh_timed_out callback register */
-	hba->host->hostt->eh_timed_out = ufs_sprd_eh_timed_out;
+	if (hba->host->hostt != &host->hostt) {
+		host->orig_hostt = hba->host->hostt;
+		host->hostt = *hba->host->hostt;
+		hba->host->hostt = &host->hostt;
+	}
+	host->hostt.eh_timed_out = ufs_sprd_eh_timed_out;
 
 	host->err_panic = UFS_DEBUG_ERR_PANIC_DEF;
 	host->debug_en = UFS_DEBUG_ON_DEF;

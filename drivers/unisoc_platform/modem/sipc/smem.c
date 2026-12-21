@@ -27,7 +27,7 @@
 #include <linux/seq_file.h>
 #include <linux/slab.h>
 #include <linux/sipc.h>
-#include <linux/module.h>
+#include <linux/vmalloc.h>
 
 #include "sipc_priv.h"
 
@@ -159,7 +159,11 @@ static void *soc_modem_ram_vmap(phys_addr_t start, size_t size, E_MMAP_TYPE mtyp
 		void __iomem *io_addr;
 
 		if (mtype == MMAP_CACHE)
-			io_addr = ioremap_prot(start, size, PROT_NORMAL);
+#ifdef CONFIG_ARM64
+			io_addr = __ioremap_prot(start, size, __pgprot(PROT_NORMAL));
+#else
+			io_addr = ioremap_cache(start, size);
+#endif
 		else
 			io_addr = ioremap_wc(start, size);
 		if (!io_addr) {
@@ -593,7 +597,7 @@ int smem_init_debug(void)
 		pr_err("Failed to add smem cdev\n");
 		goto free_devno;
 	}
-	smem_class = class_create(THIS_MODULE, "smem");
+	smem_class = class_create("smem");
 	if (IS_ERR(smem_class)) {
 		rval = PTR_ERR(smem_class);
 		pr_err("Failed to create smem class\n");

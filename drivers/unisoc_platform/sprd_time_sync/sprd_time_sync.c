@@ -12,6 +12,7 @@
 #include <linux/kernel.h>
 #include <linux/kobject.h>
 #include <linux/module.h>
+#include <linux/of.h>
 #include <linux/of_device.h>
 #include <linux/platform_device.h>
 #include <linux/slab.h>
@@ -212,7 +213,7 @@ static void sprd_send_time_event_msg(struct kobject *kobj)
 	kfree(*msg);
 }
 
-static int sprd_time_sync_remove(struct platform_device *pdev)
+static void sprd_time_sync_remove(struct platform_device *pdev)
 {
 	struct sprd_time_sync_device *sprd_time_sync_dev = platform_get_drvdata(pdev);
 
@@ -229,8 +230,6 @@ static int sprd_time_sync_remove(struct platform_device *pdev)
 	platform_set_drvdata(pdev, NULL);
 
 	class_destroy(sprd_time_sync_class);
-
-	return 0;
 }
 
 static int sprd_time_sync_probe(struct platform_device *pdev)
@@ -243,7 +242,7 @@ static int sprd_time_sync_probe(struct platform_device *pdev)
 
 	dev_info(dev, "start parse sprd_time_sync\n");
 
-	sprd_time_sync_class = class_create(THIS_MODULE, "sprd_time_sync");
+	sprd_time_sync_class = class_create("sprd_time_sync");
 	if (IS_ERR(sprd_time_sync_class))
 		return PTR_ERR(sprd_time_sync_class);
 

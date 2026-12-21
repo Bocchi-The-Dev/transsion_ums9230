@@ -20,6 +20,7 @@
 #include <linux/delay.h>
 #include <linux/module.h>
 #include <linux/sched.h>
+#include <linux/sched/signal.h>
 #include <uapi/linux/sched/types.h>
 #include <linux/sched/task_stack.h>
 #include <linux/sched/mm.h>
@@ -231,12 +232,14 @@ static void show_state_filter_local(unsigned long state_filter)
 {
 	struct task_struct *g, *p;
 
-	do_each_thread(g, p) {
+	rcu_read_lock();
+	for_each_process_thread(g, p) {
 		/* TODO: Here can discard some threads which  always stay in D state */
 		if (READ_ONCE(p->__state) != state_filter)
 			continue;
 		sched_show_task_local(p);
-	} while_each_thread(g, p);
+	}
+	rcu_read_unlock();
 }
 
 #if 0 //maps
@@ -537,9 +540,9 @@ static void show_bt_by_pid(int task_pid)
 		exit_state = t->exit_state;
 		log_to_hang_info("%s: %d: %s.\n", __func__, task_pid, t->comm);
 //		save_native_thread_maps(task_pid);	/* catch maps to Userthread_maps */
-		/* lock for while_each_thread */
+		/* lock for for_each_thread */
 		rcu_read_lock();
-		do {
+		for_each_thread(p, t) {
 			if (t && (state != TASK_DEAD) && (exit_state != EXIT_ZOMBIE)
 					&& (exit_state != EXIT_DEAD)) {
 				pid_t tid = 0;
@@ -565,7 +568,7 @@ static void show_bt_by_pid(int task_pid)
 				send_sig_info(SIGCONT, SEND_SIG_PRIV, t);
 			}
 			log_to_hang_info("---\n");
-		} while_each_thread(p, t);
+		}
 		rcu_read_unlock();
 		put_task_struct(p);
 	}
@@ -582,7 +585,7 @@ static int find_core_task(void)
 
 	reset_core_task_info();
 	log_to_hang_info("[Native Hang detect]: -----	%s	------\n", __func__);
-	read_lock(&tasklist_lock);
+	rcu_read_lock();
 	for_each_process(task) {
 		for (i = 0; i < CORE_TASK_NUM_MAX; i++) {
 			if (!strlen(core_task[i].name))
@@ -609,7 +612,7 @@ static int find_core_task(void)
 			}
 		}
 	}
-	read_unlock(&tasklist_lock);
+	rcu_read_unlock();
 	for (i = 0; i < CORE_TASK_NUM_MAX; i++) {
 		if (!strlen(core_task[i].name))
 			break;

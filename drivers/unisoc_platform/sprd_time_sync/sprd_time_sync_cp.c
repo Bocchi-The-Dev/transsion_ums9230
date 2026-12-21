@@ -19,9 +19,11 @@
 #include <linux/uaccess.h>
 
 #include <linux/soc/sprd/sprd_time_sync.h>
-#ifdef CONFIG_SPRD_TIME_SYNC_VH
-#include <trace/hooks/timekeeping.h>
-#endif
+/*
+ * Linux 6.18 GKI does not provide <trace/hooks/timekeeping.h> or
+ * android_rvh_tk_based_time_sync (CONFIG_SPRD_TIME_SYNC_VH was already
+ * disabled on 6.1 X6525 where refnotify reads /dev/sprd_time_sync directly).
+ */
 
 #define CN_TIMEZONE_OFFSET_SEC		(8 * 60 * 60)
 
@@ -61,20 +63,21 @@ static void __maybe_unused sprd_time_sync_fn(void *data, struct timekeeper *tk)
 #endif
 }
 
-static int sprd_time_sync_cp_init(void)
+static int __init sprd_time_sync_cp_init(void)
 {
-	int ret = 0;
-
-#ifdef CONFIG_SPRD_TIME_SYNC_VH
-	ret = register_trace_android_rvh_tk_based_time_sync(sprd_time_sync_fn, NULL);
-	if (ret)
-		pr_info("%s: register sprd_time_sync_fn failed(ret=%d)\n", __func__, ret);
-#endif
-
-	return ret;
+	/*
+	 * android_rvh_tk_based_time_sync vendor hook was removed in 6.18 GKI;
+	 * keep module as a safe no-op stub matching 6.1 X6525 behavior.
+	 */
+	return 0;
 }
 
-module_init(sprd_time_sync_cp_init)
+static void __exit sprd_time_sync_cp_exit(void)
+{
+}
+
+module_init(sprd_time_sync_cp_init);
+module_exit(sprd_time_sync_cp_exit);
 
 MODULE_AUTHOR("Weidong Guan && Ruifeng Zhang");
 MODULE_DESCRIPTION("sprd time sync cp driver");

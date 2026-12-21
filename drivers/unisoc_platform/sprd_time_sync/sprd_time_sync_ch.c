@@ -85,10 +85,8 @@ static inline void update_cnt_to_boot(void)
 /* send only once to ensure resume time */
 static int sprd_time_sync_ch_send_thread(void *data)
 {
-	struct sched_param param = {.sched_priority = 50};
-
-	/* set the thread as a real time thread, and its priority is 50 */
-	sched_setscheduler(sprd_time_sync_task, SCHED_RR, &param);
+	/* set the thread as a real time thread */
+	sched_set_fifo(sprd_time_sync_task);
 
 	while (!kthread_should_stop()) {
 		set_current_state(TASK_UNINTERRUPTIBLE);
@@ -235,8 +233,7 @@ static int sprd_time_sync_ch_probe(struct platform_device *pdev)
 
 	wake_up_process(sprd_time_sync_task);
 
-	hrtimer_init(&sprd_time_sync_ch_timer, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
-	sprd_time_sync_ch_timer.function = sprd_sync_timer_ch;
+	hrtimer_setup(&sprd_time_sync_ch_timer, sprd_sync_timer_ch, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
 	hrtimer_start(&sprd_time_sync_ch_timer, ms_to_ktime(DEFAULT_TIMEVALE_MS), HRTIMER_MODE_REL);
 
 	pr_info("probe done.\n");
@@ -244,11 +241,9 @@ static int sprd_time_sync_ch_probe(struct platform_device *pdev)
 	return 0;
 }
 
-static int sprd_time_sync_ch_remove(struct platform_device *pdev)
+static void sprd_time_sync_ch_remove(struct platform_device *pdev)
 {
 	sprd_time_sync_ch_addr_base = NULL;
-
-	return 0;
 }
 
 static const struct of_device_id sprd_time_sync_ch_ids[] = {

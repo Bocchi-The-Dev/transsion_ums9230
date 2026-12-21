@@ -89,6 +89,11 @@ else
   KBUILD_CFLAGS += $(call cc-option,-mbranch-protection=none)
 endif
 
+ifeq ($(CONFIG_ARM64_UMS9230_TUNE),y)
+KBUILD_CFLAGS += $(call cc-option,-march=armv8.2-a+lse+crc) \
+		 $(call cc-option,-mtune=cortex-a75.cortex-a55)
+endif
+
 # Tell the assembler to support instructions from the latest target
 # architecture.
 #

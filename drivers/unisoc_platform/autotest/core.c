@@ -122,7 +122,7 @@ static int __init sprd_autotest_init(void)
 	if (!autotest)
 		return -ENOMEM;
 
-	autotest_class = class_create(THIS_MODULE, "autotest");
+	autotest_class = class_create("autotest");
 	if (IS_ERR(autotest_class)) {
 		pr_err("failed to create autotest class.\n");
 		ret = PTR_ERR(autotest_class);

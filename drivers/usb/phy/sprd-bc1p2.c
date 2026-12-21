@@ -9,6 +9,7 @@
 #include <linux/of_device.h>
 #include <linux/platform_device.h>
 #include <linux/regmap.h>
+#include <linux/sched.h>
 #include <linux/power/sprd-bc1p2.h>
 
 static const struct sprd_bc1p2_data sc2720_data = {
@@ -428,7 +429,6 @@ EXPORT_SYMBOL_GPL(sprd_usb_changed);
 
 int usb_add_bc1p2_init(struct sprd_bc1p2_priv *bc1p2_info, struct usb_phy *x)
 {
-	struct sched_param param = { .sched_priority = 1 };
 	int ret = 0;
 
 	if (!x->dev) {
@@ -453,7 +453,7 @@ int usb_add_bc1p2_init(struct sprd_bc1p2_priv *bc1p2_info, struct usb_phy *x)
 		return ret;
 	}
 
-	sched_setscheduler(bc1p2_info->bc1p2_thread, SCHED_FIFO, &param);
+	sched_set_fifo_low(bc1p2_info->bc1p2_thread);
 
 	return 0;
 }

@@ -22,7 +22,7 @@
 #define SPRD_GPIO_TEST_VAL(i)		(!!((i) & SPRD_GPIO_TEST_VAL_MSK))
 #define SPRD_GPIO_TEST_NR	256
 
-static int gpio_match_name_gpio(struct gpio_chip *chip, void *data)
+static int gpio_match_name_gpio(struct gpio_chip *chip, const void *data)
 {
 	if (chip->ngpio == SPRD_GPIO_TEST_NR)
 		return 1;
@@ -34,6 +34,7 @@ static int gpio_test(struct autotest_handler *handler, void *arg)
 {
 	int gpio_data, offset, num, dir, val, ret = 0;
 	struct gpio_desc *desc;
+	struct gpio_device *gdev;
 	struct gpio_chip *chip;
 
 	if (get_user(gpio_data, (int __user *)arg))
@@ -44,11 +45,12 @@ static int gpio_test(struct autotest_handler *handler, void *arg)
 	val = SPRD_GPIO_TEST_VAL(gpio_data);
 	pr_info("offset=%d, dir=%d, val=%d\n", offset, dir, val);
 
-	chip = gpiochip_find(NULL, gpio_match_name_gpio);
-	if (!chip) {
+	gdev = gpio_device_find(NULL, gpio_match_name_gpio);
+	if (!gdev) {
 		pr_err("get gpio chip failed.\n");
 		return -EINVAL;
 	}
+	chip = gpio_device_get_chip(gdev);
 
 	num = chip->base + offset;
 	desc = gpio_to_desc(num);
@@ -56,7 +58,7 @@ static int gpio_test(struct autotest_handler *handler, void *arg)
 	ret = gpio_request(num, "autotest-gpio");
 	if (ret < 0 && ret != -EBUSY) {
 		pr_err("gpio request failed.\n");
-		return ret;
+		goto out;
 	}
 
 	if (dir) {
@@ -67,13 +69,13 @@ static int gpio_test(struct autotest_handler *handler, void *arg)
 
 		if (ret < 0) {
 			pr_err("set direction failed, %d", ret);
-			return ret;
+			goto out;
 		}
 	} else {
 		ret = gpiod_direction_input(desc);
 		if (ret < 0) {
 			pr_err("set direction failed, %d", ret);
-			return ret;
+			goto out;
 		}
 
 		val = gpiod_get_value(desc) ? 1 : 0;
@@ -83,10 +85,13 @@ static int gpio_test(struct autotest_handler *handler, void *arg)
 		ret = put_user(gpio_data, (int __user *)arg);
 		if (ret < 0) {
 			pr_err("write to user failed.\n");
-			return -EFAULT;
+			ret = -EFAULT;
+			goto out;
 		}
 	}
 
+out:
+	gpio_device_put(gdev);
 	return ret;
 }
 

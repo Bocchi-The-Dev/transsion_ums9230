@@ -2524,8 +2524,9 @@ static void sc27xx_pd_work(struct work_struct *work)
 static const struct typec_altmode_desc sc27xx_alt_modes = {
 	.svid = USB_TYPEC_DP_SID,
 	.mode = USB_TYPEC_DP_MODE,
-	.vdo = DP_CAP_CAPABILITY(DP_CAP_DFP_D) | DP_CAP_DP_SIGNALING | \
-		DP_CAP_RECEPTACLE | \
+	.vdo = DP_CAP_CAPABILITY(DP_CAP_DFP_D) |
+		(DP_CAP_SIGNALLING_HBR3 << DP_CONF_SIGNALLING_SHIFT) |
+		DP_CAP_RECEPTACLE |
 		DP_CAP_PIN_DFP_ASSIGN(DP_PIN_ASSIGN_DP_BR),
 };
 
@@ -2837,12 +2838,11 @@ static int sc27xx_pd_probe(struct platform_device *pdev)
 	return 0;
 }
 
-static int sc27xx_pd_remove(struct platform_device *pdev)
+static void sc27xx_pd_remove(struct platform_device *pdev)
 {
 	struct sc27xx_pd *pd = platform_get_drvdata(pdev);
 
 	sprd_tcpm_unregister_port(pd->sprd_tcpm_port);
-	return 0;
 }
 
 static void sc27xx_pd_shutdown(struct platform_device *pdev)

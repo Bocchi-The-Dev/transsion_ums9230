@@ -64,7 +64,7 @@
 #include <linux/scatterlist.h>
 #include <linux/sizes.h>
 
-#include <linux/rpmb.h>
+#include <linux/sprd_rpmb.h>
 
 static const char id[] = "RPMB:SIM";
 #define CAPACITY_UNIT SZ_128K
@@ -111,7 +111,7 @@ struct blk {
  */
 struct rpmb_sim_dev {
 	struct device *dev;
-	struct rpmb_dev *rdev;
+	struct sprd_rpmb_dev *rdev;
 	u8 auth_key[32];
 	bool auth_key_set;
 	u32 write_counter;
@@ -545,12 +545,12 @@ static int rpmb_sim_read(struct rpmb_sim_dev *rsdev,
 }
 
 static int rpmb_sim_cmd_seq(struct device *dev,
-			    struct rpmb_cmd *cmds, u32 ncmds)
+			    struct sprd_rpmb_cmd *cmds, u32 ncmds)
 {
 	struct rpmb_sim_dev *rsdev;
 	int i;
 	int ret;
-	struct rpmb_cmd *cmd;
+	struct sprd_rpmb_cmd *cmd;
 
 	if (!dev)
 		return -EINVAL;
@@ -572,9 +572,9 @@ static int rpmb_sim_cmd_seq(struct device *dev,
 	return ret;
 }
 
-static struct rpmb_ops rpmb_sim_ops = {
+static struct sprd_rpmb_ops rpmb_sim_ops = {
 	.cmd_seq = rpmb_sim_cmd_seq,
-	.type = RPMB_TYPE_EMMC,
+	.type = SPRD_RPMB_TYPE_EMMC,
 };
 
 static int rpmb_sim_hmac_256_alloc(struct rpmb_sim_dev *rsdev)
@@ -626,7 +626,7 @@ static int rpmb_sim_probe(struct device *dev)
 	rpmb_sim_ops.dev_id = id;
 	rpmb_sim_ops.reliable_wr_cnt = max_wr_blks;
 
-	rsdev->rdev = rpmb_dev_register(rsdev->dev, &rpmb_sim_ops);
+	rsdev->rdev = sprd_rpmb_dev_register(rsdev->dev, &rpmb_sim_ops);
 	if (IS_ERR(rsdev->rdev)) {
 		ret = PTR_ERR(rsdev->rdev);
 		goto err;
@@ -652,7 +652,7 @@ static int rpmb_sim_remove(struct device *dev)
 
 	rsdev = dev_get_drvdata(dev);
 
-	rpmb_dev_unregister(rsdev->dev);
+	sprd_rpmb_dev_unregister(rsdev->dev);
 
 	dev_set_drvdata(dev, NULL);
 
@@ -668,12 +668,12 @@ static void rpmb_sim_shutdown(struct device *dev)
 	rpmb_sim_remove(dev);
 }
 
-static int rpmb_sim_match(struct device *dev, struct device_driver *drv)
+static int rpmb_sim_match(struct device *dev, const struct device_driver *drv)
 {
 	return 1;
 }
 
-static struct bus_type rpmb_sim_bus = {
+static const struct bus_type rpmb_sim_bus = {
 	.name = "rpmb_sim",
 	.match = rpmb_sim_match,
 };
@@ -740,5 +740,6 @@ module_init(rpmb_sim_init);
 module_exit(rpmb_sim_exit);
 
 MODULE_AUTHOR("Tomas Winkler <tomas.winkler@intel.com");
+MODULE_DESCRIPTION("RPMB simulation driver");
 MODULE_LICENSE("Dual BSD/GPL");
 MODULE_ALIAS("rpmb_sim:rpmb_sim");

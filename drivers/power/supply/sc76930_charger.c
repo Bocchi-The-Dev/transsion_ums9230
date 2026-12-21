@@ -91,16 +91,14 @@ struct sc76930_charger_info {
 	u32 vreg_uv;
 };
 
-static enum power_supply_usb_type sc76930_usb_types[] = {
-	POWER_SUPPLY_USB_TYPE_UNKNOWN,
-	POWER_SUPPLY_USB_TYPE_SDP,
-	POWER_SUPPLY_USB_TYPE_DCP,
-	POWER_SUPPLY_USB_TYPE_CDP,
-	POWER_SUPPLY_USB_TYPE_C,
-	POWER_SUPPLY_USB_TYPE_PD,
-	POWER_SUPPLY_USB_TYPE_PD_DRP,
-	POWER_SUPPLY_USB_TYPE_APPLE_BRICK_ID,
-};
+#define SC76930_USB_TYPES (BIT(POWER_SUPPLY_USB_TYPE_UNKNOWN) | \
+			   BIT(POWER_SUPPLY_USB_TYPE_SDP) | \
+			   BIT(POWER_SUPPLY_USB_TYPE_DCP) | \
+			   BIT(POWER_SUPPLY_USB_TYPE_CDP) | \
+			   BIT(POWER_SUPPLY_USB_TYPE_C) | \
+			   BIT(POWER_SUPPLY_USB_TYPE_PD) | \
+			   BIT(POWER_SUPPLY_USB_TYPE_PD_DRP) | \
+			   BIT(POWER_SUPPLY_USB_TYPE_APPLE_BRICK_ID))
 
 static enum power_supply_property sc76930_usb_props[] = {
 	POWER_SUPPLY_PROP_STATUS,
@@ -627,12 +625,10 @@ static const struct power_supply_desc sc76930_charger_desc = {
 	.get_property = sc76930_get_property,
 	.set_property = sc76930_set_property,
 	.property_is_writeable = sc76930_property_is_writeable,
-	.usb_types = sc76930_usb_types,
-	.num_usb_types = ARRAY_SIZE(sc76930_usb_types),
+	.usb_types = SC76930_USB_TYPES,
 };
 
-static int sc76930_charger_probe(struct i2c_client *client,
-				 const struct i2c_device_id *id)
+static int sc76930_charger_probe(struct i2c_client *client)
 {
 	struct device *dev = &client->dev;
 	struct device_node *np = dev->of_node;
@@ -684,7 +680,7 @@ static int sc76930_charger_probe(struct i2c_client *client,
 	}
 
 	psy_cfg.drv_data = info;
-	psy_cfg.of_node = np;
+	psy_cfg.fwnode = dev_fwnode(dev);
 	info->psy_usb = devm_power_supply_register(dev, &sc76930_charger_desc, &psy_cfg);
 	if (IS_ERR(info->psy_usb)) {
 		dev_err(dev, "failed to register sc76930 power_supply\n");

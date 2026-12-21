@@ -532,7 +532,7 @@ EXPORT_SYMBOL(mmc_debug_update);
 /* add mmc debug timer to check whether the hardware times out */
 static void sdhci_timeout_debug_timer(struct timer_list *t)
 {
-	struct mmc_debug_timer *info = from_timer(info, t, debug_timer);
+	struct mmc_debug_timer *info = timer_container_of(info, t, debug_timer);
 	struct sdhci_host *host = info->host;
 	unsigned long flags;
 	u32 intmask;
@@ -560,7 +560,7 @@ void sdhci_sprd_del_debug_timer(struct sdhci_host *host)
 {
 	struct mmc_debug_timer *info = &mmc_timer[host->mmc->index];
 
-	del_timer(&info->debug_timer);
+	timer_delete(&info->debug_timer);
 }
 EXPORT_SYMBOL(sdhci_sprd_del_debug_timer);
 
@@ -568,7 +568,7 @@ void sdhci_sprd_del_debug_timer_sync(struct sdhci_host *host)
 {
 	struct mmc_debug_timer *info = &mmc_timer[host->mmc->index];
 
-	del_timer_sync(&info->debug_timer);
+	timer_delete_sync(&info->debug_timer);
 }
 EXPORT_SYMBOL(sdhci_sprd_del_debug_timer_sync);
 

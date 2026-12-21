@@ -529,7 +529,7 @@ unlock_ret:
 	return ret;
 }
 
-static int sprd_cpufreq_exit(struct cpufreq_policy *policy)
+static void sprd_cpufreq_exit(struct cpufreq_policy *policy)
 {
 	struct cluster_info *cluster;
 	struct device *cpu;
@@ -538,13 +538,13 @@ static int sprd_cpufreq_exit(struct cpufreq_policy *policy)
 	cluster = (struct cluster_info *)policy->driver_data;
 	if (!cluster) {
 		pr_err("policy is not init\n");
-		return -EINVAL;
+		return;
 	}
 
 	cpu = get_cpu_device(policy->cpu);
 	if (!cpu) {
 		pr_err("get cpu %u device error\n", policy->cpu);
-		return -EINVAL;
+		return;
 	}
 
 	mutex_lock(&cluster->mutex);
@@ -564,8 +564,6 @@ static int sprd_cpufreq_exit(struct cpufreq_policy *policy)
 	policy->driver_data = NULL;
 
 	mutex_unlock(&cluster->mutex);
-
-	return 0;
 }
 
 static int sprd_cpufreq_table_verify(struct cpufreq_policy_data *policy_data)
@@ -721,7 +719,6 @@ static struct cpufreq_driver sprd_cpufreq_driver = {
 	.resume = sprd_cpufreq_resume,
 	.online = sprd_cpufreq_online,
 	.offline = sprd_cpufreq_offline,
-	.attr = cpufreq_generic_attr,
 };
 
 /* init inerface */
@@ -1116,9 +1113,9 @@ static int sprd_cpufreq_driver_probe(struct platform_device *pdev)
 	return ret;
 }
 
-static int sprd_cpufreq_driver_remove(struct platform_device *pdev)
+static void sprd_cpufreq_driver_remove(struct platform_device *pdev)
 {
-	return cpufreq_unregister_driver(&sprd_cpufreq_driver);
+	cpufreq_unregister_driver(&sprd_cpufreq_driver);
 }
 
 /**

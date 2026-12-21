@@ -5454,7 +5454,7 @@ static int sprd_fgu_probe(struct platform_device *pdev)
 	init_completion(&data->probe_init);
 
 	fgu_cfg.drv_data = data;
-	fgu_cfg.of_node = np;
+	fgu_cfg.fwnode = dev_fwnode(dev);
 	data->battery = devm_power_supply_register(dev, &sprd_fgu_desc, &fgu_cfg);
 	if (IS_ERR(data->battery)) {
 		dev_err(dev, "failed to register power supply");

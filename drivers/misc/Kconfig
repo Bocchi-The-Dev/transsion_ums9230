@@ -670,6 +670,20 @@ config PKVM_IOMMU_TEMPLATE
 
 		Say N here unless you know what you are doing.
 
+config SPRD_UID
+	tristate "Spreadtrum Uid Support"
+	depends on ARCH_SPRD || COMPILE_TEST
+	depends on HAS_IOMEM
+	help
+	  Provide a driver to get chip uid.
+	  UID based statistics exported to /sys/class/misc/sprd_uid/uid.
+
+config SPRD_SOCID
+	tristate "Spreadtrum soc id Support"
+	depends on ARCH_SPRD || COMPILE_TEST
+	help
+	  Provide a driver to get soc id.
+
 source "drivers/misc/c2port/Kconfig"
 source "drivers/misc/eeprom/Kconfig"
 source "drivers/misc/cb710/Kconfig"

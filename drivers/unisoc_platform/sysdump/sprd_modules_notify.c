@@ -64,7 +64,7 @@ static int sprd_module_notify(struct notifier_block *self,
 	case MODULE_STATE_LIVE:
 		if (mod->android_kabi_reserved3) {
 			module_timer = (struct timer_list *)mod->android_kabi_reserved3;
-			del_timer(module_timer);
+			timer_delete(module_timer);
 			kfree(module_timer);
 			mod->android_kabi_reserved3 = 0;
 		}
@@ -77,7 +77,7 @@ static int sprd_module_notify(struct notifier_block *self,
 		/*only check loading too long, ignore loading fail*/
 		if (mod->android_kabi_reserved3) {
 			module_timer = (struct timer_list *)mod->android_kabi_reserved3;
-			del_timer(module_timer);
+			timer_delete(module_timer);
 			kfree(module_timer);
 			mod->android_kabi_reserved3 = 0;
 		}

@@ -13,13 +13,13 @@
 #if IS_ENABLED(CONFIG_RPMB_INTF_DEV)
 int rpmb_cdev_init(void);
 void rpmb_cdev_exit(void);
-void rpmb_cdev_prepare(struct rpmb_dev *rdev);
-void rpmb_cdev_add(struct rpmb_dev *rdev);
-void rpmb_cdev_del(struct rpmb_dev *rdev);
+void rpmb_cdev_prepare(struct sprd_rpmb_dev *rdev);
+void rpmb_cdev_add(struct sprd_rpmb_dev *rdev);
+void rpmb_cdev_del(struct sprd_rpmb_dev *rdev);
 #else
 static inline int rpmb_cdev_init(void) { return 0; }
 static inline void rpmb_cdev_exit(void) {}
-static inline void rpmb_cdev_prepare(struct rpmb_dev *rdev) {}
-static inline void rpmb_cdev_add(struct rpmb_dev *rdev) {}
-static inline void rpmb_cdev_del(struct rpmb_dev *rdev) {}
+static inline void rpmb_cdev_prepare(struct sprd_rpmb_dev *rdev) {}
+static inline void rpmb_cdev_add(struct sprd_rpmb_dev *rdev) {}
+static inline void rpmb_cdev_del(struct sprd_rpmb_dev *rdev) {}
 #endif /* CONFIG_RPMB_INTF_DEV */

@@ -115,6 +115,8 @@ static inline int sprd_dvfs_add_governor(void)
 {
 #if IS_ENABLED(CONFIG_DEVFREQ_GOV_SPRD_VOTE)
 	return devfreq_add_governor(&sprd_vote);
+#else
+	return 0;
 #endif
 }
 

@@ -4,6 +4,7 @@
 //
 // Copyright (C) 2020 Unisoc, Inc.
 #include <linux/device.h>
+#include <linux/interrupt.h>
 #include <linux/irq.h>
 #include <linux/irqdomain.h>
 #include <linux/irqnr.h>
@@ -169,9 +170,11 @@ static void irq_domain_parse_work(struct work_struct *work)
 	struct wakeup_info_data *ws_data =
 		container_of(work, struct wakeup_info_data, irq_domain_work.work);
 
+	unsigned int nr = irq_get_nr_irqs();
+
 	irq = ws_data->last_nr_irqs;
-	ws_data->last_nr_irqs = nr_irqs;
-	for (; irq < nr_irqs; irq++) {
+	ws_data->last_nr_irqs = nr;
+	for (; irq < nr; irq++) {
 		desc = irq_to_desc(irq);
 		if (!desc || !desc->irq_data.chip)
 			continue;

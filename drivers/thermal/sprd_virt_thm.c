@@ -77,7 +77,7 @@ static int sprd_get_max_temp(struct thermal_zone_device *tzd, int *temp)
 	int i = 0, ret = 0;
 	int max_temp = INT_MIN;
 	struct real_tz_list *tz_list = NULL;
-	struct virt_sen_data *sen_data = tzd->devdata;
+	struct virt_sen_data *sen_data = thermal_zone_device_priv(tzd);
 	struct device *dev;
 	struct thermal_zone_device *tz = NULL;
 
@@ -88,10 +88,10 @@ static int sprd_get_max_temp(struct thermal_zone_device *tzd, int *temp)
 	for (; i < sen_data->num; i++) {
 		tz_list = &sen_data->tz_list[i];
 		tz = tz_list->tz_dev;
-		if (!tz || IS_ERR(tz) || !tz->ops->get_temp)
+		if (!tz || IS_ERR(tz))
 			continue;
 
-		ret = tz->ops->get_temp(tz, &tz_list->temp);
+		ret = thermal_zone_get_temp(tz, &tz_list->temp);
 		if (ret) {
 			dev_err(dev, "fail to get temp\n");
 			continue;
@@ -170,4 +170,5 @@ static struct platform_driver sprd_virt_thm_driver = {
 };
 
 module_platform_driver(sprd_virt_thm_driver);
+MODULE_DESCRIPTION("Unisoc virtual thermal sensor driver");
 MODULE_LICENSE("GPL");

@@ -1088,7 +1088,7 @@ static int sprd_cpufreq_init(struct cpufreq_policy *policy)
 	struct clk *cpu_clk;
 	struct sprd_cpufreq_driver_data *c;
 	unsigned int volt_tol = 0;
-	unsigned int transition_latency = CPUFREQ_ETERNAL;
+	unsigned int transition_latency = -1;
 	unsigned long clk_low_freq_p_max = 0;
 	struct cpufreq_frequency_table *freq_table = NULL;
 	int cpu = 0;
@@ -1398,17 +1398,17 @@ free_np:
 	return ret;
 }
 
-static int sprd_cpufreq_exit(struct cpufreq_policy *policy)
+static void sprd_cpufreq_exit(struct cpufreq_policy *policy)
 {
 	struct sprd_cpufreq_driver_data *c;
 	int ic;
 
 	if (!policy)
-		return -ENODEV;
+		return;
 
 	c = policy->driver_data;
 	if (!c)
-		return 0;
+		return;
 
 	mutex_lock(c->volt_lock);
 
@@ -1443,7 +1443,6 @@ static int sprd_cpufreq_exit(struct cpufreq_policy *policy)
 	policy->driver_data = NULL;
 
 	mutex_unlock(c->volt_lock);
-	return 0;
 }
 
 static int sprd_cpufreq_table_verify(struct cpufreq_policy_data *policy_data)
@@ -1534,7 +1533,6 @@ static struct cpufreq_driver sprd_cpufreq_driver = {
 	.get = sprd_cpufreq_get,
 	.suspend = sprd_cpufreq_suspend,
 	.resume = sprd_cpufreq_resume,
-	.attr = cpufreq_generic_attr,
 	/* Platform specific boost support code */
 	.boost_enabled = true,
 	.set_boost = sprd_cpufreq_set_boost,
@@ -1652,20 +1650,21 @@ put_np:
 	return ret;
 }
 
-static int sprd_cpufreq_remove(struct platform_device *pdev)
+static void sprd_cpufreq_remove(struct platform_device *pdev)
 {
-	return cpufreq_unregister_driver(&sprd_cpufreq_driver);
+	cpufreq_unregister_driver(&sprd_cpufreq_driver);
 }
 
 unsigned int sprd_cpufreq_update_opp(int cpu, int temp_now)
 {
 	struct device_node *cpu_np, *cpufreq_np;
 	struct device *cpu_dev;
-	struct cpufreq_policy policy;
+	struct cpufreq_policy *policy;
 	unsigned int max_freq = 0;
 	struct sprd_cpufreq_driver_data *data = NULL;
 
-	if (cpufreq_get_policy(&policy, cpu)) {
+	policy = cpufreq_cpu_get(cpu);
+	if (!policy) {
 		pr_debug("%s: No cpu data found\n", __func__);
 		return 0;
 	}
@@ -1673,12 +1672,14 @@ unsigned int sprd_cpufreq_update_opp(int cpu, int temp_now)
 	cpu_dev = get_cpu_device(cpu);
 	if (!cpu_dev) {
 		pr_err("%s: Failed to get cpu0 device\n", __func__);
+		cpufreq_cpu_put(policy);
 		return 0;
 	}
 
 	cpu_np = of_node_get(cpu_dev->of_node);
 	if (!cpu_np) {
 		pr_err("%s: Failed to find cpu node\n", __func__);
+		cpufreq_cpu_put(policy);
 		return 0;
 	}
 
@@ -1686,22 +1687,23 @@ unsigned int sprd_cpufreq_update_opp(int cpu, int temp_now)
 	if (!cpufreq_np) {
 		pr_err("%s: No cpufreq data found for cpu0\n", __func__);
 		of_node_put(cpu_np);
+		cpufreq_cpu_put(policy);
 		return 0;
 	}
 
 	pr_debug("%s: cluster name is: %s\n", __func__, cpufreq_np->full_name);
 
 	if (!strcmp(cpufreq_np->full_name, "cpufreq-clus0")) {
-		data = policy.driver_data;
-		if (IS_ERR_OR_NULL(data) || !data->update_opp)
-			return 0;
-
-		max_freq = data->update_opp(cpu, temp_now);
-	} else
+		data = policy->driver_data;
+		if (!IS_ERR_OR_NULL(data) && data->update_opp)
+			max_freq = data->update_opp(cpu, temp_now);
+	} else {
 		pr_err("%s: Error name of cpufreq data v1!\n", __func__);
+	}
 
 	of_node_put(cpufreq_np);
 	of_node_put(cpu_np);
+	cpufreq_cpu_put(policy);
 
 	return max_freq;
 }

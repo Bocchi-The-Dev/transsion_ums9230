@@ -7,6 +7,8 @@
  */
 
 #include <linux/delay.h>
+#include <linux/uaccess.h>
+#include <scsi/scsi.h>
 #include <scsi/scsi_cmnd.h>
 #include <ufs/ufshcd.h>
 #include "../core/ufshcd-priv.h"
@@ -29,6 +31,10 @@ static int sprd_ufs_ffu_send_cmd(struct scsi_device *dev,
 	struct ufs_hba *hba;
 	unsigned char cmd[10] = {0};
 	struct scsi_sense_hdr sshdr;
+	struct scsi_exec_args exec_args = {
+		.sshdr = &sshdr,
+		.req_flags = BLK_MQ_REQ_PM,
+	};
 	unsigned long flags;
 	unsigned int fw_size = idata->buf_byte;
 	unsigned int chunk_size = idata->chunk_byte;
@@ -81,13 +87,12 @@ static int sprd_ufs_ffu_send_cmd(struct scsi_device *dev,
 
 		/*
 		 * Current function would be generally called from the power management
-		 * callbacks hence set the RQF_PM flag so that it doesn't resume the
+		 * callbacks hence set the BLK_MQ_REQ_PM flag so that it doesn't resume the
 		 * already suspended children.
 		 */
-
-		ret = scsi_execute(dev, cmd, DMA_TO_DEVICE,
-				   buf_ptr + buf_offset, write_buf_count, NULL, &sshdr,
-				   msecs_to_jiffies(1000), 0, 0, RQF_PM, NULL);
+		ret = scsi_execute_cmd(dev, cmd, REQ_OP_DRV_OUT,
+				       buf_ptr + buf_offset, write_buf_count,
+				       msecs_to_jiffies(1000), 0, &exec_args);
 		if (ret) {
 			sdev_printk(KERN_ERR, dev,
 				"WRITE BUFFER failed for firmware upgrade\n");
@@ -113,7 +118,7 @@ out:
  * Expected/Submitted buffer structure is struct ufs_ioctl_ffu_data.
  * It will read the buffer information of new firmware.
  */
-int sprd_ufs_ioctl_ffu(struct scsi_device *dev, void __user *buf_user)
+static int sprd_ufs_ioctl_ffu(struct scsi_device *dev, void __user *buf_user)
 {
 	struct ufs_hba *hba = shost_priv(dev->host);
 	struct ufs_sprd_host *sprd_ufs = ufshcd_get_variant(hba);
@@ -227,7 +232,7 @@ out:
  * Expected/Submitted buffer structure is struct ufs_ioctl_ffu_data.
  * It will read the buffer information of new firmware.
  */
-int sprd_ufs_ioctl_get_dev_info(struct scsi_device *dev, void __user *buf_user)
+static int sprd_ufs_ioctl_get_dev_info(struct scsi_device *dev, void __user *buf_user)
 {
 	struct ufs_hba *hba;
 	struct ufs_ioctl_query_device_info *idata = NULL;
@@ -279,7 +284,7 @@ out:
 	return err;
 }
 
-int sprd_ufs_ioctl_get_pwr_info(struct scsi_device *dev, void __user *buf_user, unsigned int cmd)
+static int sprd_ufs_ioctl_get_pwr_info(struct scsi_device *dev, void __user *buf_user, unsigned int cmd)
 {
 	struct ufs_hba *hba;
 	unsigned int *idata = NULL;

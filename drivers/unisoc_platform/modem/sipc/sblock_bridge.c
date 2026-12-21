@@ -15,6 +15,7 @@
 #include <linux/kernel.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
+#include <linux/of.h>
 #include <linux/of_device.h>
 #include <linux/platform_device.h>
 #include <linux/sched.h>
@@ -361,7 +362,7 @@ static int sblock_bridge_probe(struct platform_device *pdev)
 	return 0;
 }
 
-static int  sblock_bridge_remove(struct platform_device *pdev)
+static void sblock_bridge_remove(struct platform_device *pdev)
 {
 	struct sblock_bridge *sb = platform_get_drvdata(pdev);
 
@@ -377,8 +378,6 @@ static int  sblock_bridge_remove(struct platform_device *pdev)
 		devm_kfree(&pdev->dev, sb);
 		platform_set_drvdata(pdev, NULL);
 	}
-
-	return 0;
 }
 
 static const struct of_device_id sblock_bridge_match_table[] = {

@@ -8,6 +8,7 @@
  */
 
 
+#include <scsi/scsi_proto.h>
 #include <ufs/ufshcd.h>
 #include "../core/ufshcd-priv.h"
 #include "ufs-sprd.h"
@@ -84,7 +85,7 @@ UFS_HEALTH_DEVICE(rtbb_slc);
 UFS_HEALTH_DEVICE(rtbb_tlc);
 UFS_HEALTH_DEVICE(health_data);
 
-int ufs_get_health_report(struct ufs_hba *hba)
+static int ufs_get_health_report(struct ufs_hba *hba)
 {
 	struct ufs_sprd_host *host = ufshcd_get_variant(hba);
 	struct scsi_device *sdp;
@@ -93,6 +94,10 @@ int ufs_get_health_report(struct ufs_hba *hba)
 	unsigned char cmd0[10] = {0};
 	unsigned char cmd1[10] = {0};
 	struct scsi_sense_hdr sshdr;
+	struct scsi_exec_args exec_args = {
+		.sshdr = &sshdr,
+		.req_flags = BLK_MQ_REQ_PM,
+	};
 	uint8_t *read_buffer_data;
 	unsigned char write_buffer_data[WRITE_BUFFER_LEN] = {0};
 
@@ -133,9 +138,9 @@ int ufs_get_health_report(struct ufs_hba *hba)
 	cmd0[8] = 0x2c;			/* PARAMETER LIST LENGTH  */
 	cmd0[9] = 0x0;
 
-	ret = scsi_execute(sdp, cmd0, DMA_TO_DEVICE,
-				write_buffer_data, WRITE_BUFFER_LEN, NULL, &sshdr,
-				msecs_to_jiffies(1000), 3, 0, RQF_PM, NULL);
+	ret = scsi_execute_cmd(sdp, cmd0, REQ_OP_DRV_OUT,
+			       write_buffer_data, WRITE_BUFFER_LEN,
+			       msecs_to_jiffies(1000), 3, &exec_args);
 	if (ret) {
 		sdev_printk(KERN_WARNING, sdp, "WRITE_BUFFER fail.\n");
 		goto out;
@@ -152,9 +157,9 @@ int ufs_get_health_report(struct ufs_hba *hba)
 	cmd1[8] = 0x0;
 	cmd1[9] = 0x0;
 
-	ret = scsi_execute(sdp, cmd1, DMA_FROM_DEVICE,
-				read_buffer_data, READ_BUFFER_LEN, NULL, &sshdr,
-				msecs_to_jiffies(1000), 3, 0, RQF_PM, NULL);
+	ret = scsi_execute_cmd(sdp, cmd1, REQ_OP_DRV_IN,
+			       read_buffer_data, READ_BUFFER_LEN,
+			       msecs_to_jiffies(1000), 3, &exec_args);
 	if (ret) {
 		sdev_printk(KERN_WARNING, sdp, "READ_BUFFER fail.\n");
 		goto out;

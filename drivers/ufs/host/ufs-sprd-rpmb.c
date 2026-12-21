@@ -6,8 +6,9 @@
  *
  */
 
-#include <asm/unaligned.h>
-#include <linux/rpmb.h>
+#include <linux/unaligned.h>
+#include <linux/sprd_rpmb.h>
+#include <scsi/scsi.h>
 #include <scsi/scsi_proto.h>
 #include <scsi/scsi_dbg.h>
 
@@ -58,12 +59,17 @@ static int ufs_sprd_rpmb_security_out(struct scsi_device *sdev,
 	int ret;
 	u8 cmd[SEC_PROTOCOL_CMD_SIZE];
 	char *sense = NULL;
+	struct scsi_exec_args exec_args = {
+		.sense_len = SCSI_SENSE_BUFFERSIZE,
+		.sshdr = &sshdr,
+	};
 
 	sense = kzalloc(SCSI_SENSE_BUFFERSIZE, GFP_NOIO);
 	if (!sense) {
 		pr_err("%s sense alloc failed\n", __func__);
 		return -1;
 	}
+	exec_args.sense = sense;
 
 	memset(cmd, 0, SEC_PROTOCOL_CMD_SIZE);
 	cmd[0] = SECURITY_PROTOCOL_OUT;
@@ -80,9 +86,9 @@ static int ufs_sprd_rpmb_security_out(struct scsi_device *sdev,
 			__func__, ret);
 
 retry:
-	ret = scsi_execute(sdev, cmd, DMA_TO_DEVICE, frames, trans_len,
-			   sense, &sshdr, SEC_PROTOCOL_TIMEOUT,
-			   SEC_PROTOCOL_RETRIES, 0, 0, NULL);
+	ret = scsi_execute_cmd(sdev, cmd, REQ_OP_DRV_OUT, frames, trans_len,
+			       SEC_PROTOCOL_TIMEOUT, SEC_PROTOCOL_RETRIES,
+			       &exec_args);
 
 	if (ret && scsi_sense_valid(&sshdr) &&
 	    sshdr.sense_key == UNIT_ATTENTION &&
@@ -115,12 +121,17 @@ static int ufs_sprd_rpmb_security_in(struct scsi_device *sdev,
 	int ret;
 	u8 cmd[SEC_PROTOCOL_CMD_SIZE];
 	char *sense = NULL;
+	struct scsi_exec_args exec_args = {
+		.sense_len = SCSI_SENSE_BUFFERSIZE,
+		.sshdr = &sshdr,
+	};
 
 	sense = kzalloc(SCSI_SENSE_BUFFERSIZE, GFP_NOIO);
 	if (!sense) {
 		pr_err("%s sense alloc failed\n", __func__);
 		return -1;
 	}
+	exec_args.sense = sense;
 	memset(cmd, 0, SEC_PROTOCOL_CMD_SIZE);
 	cmd[0] = SECURITY_PROTOCOL_IN;
 	cmd[1] = SEC_PROTOCOL_UFS;
@@ -136,9 +147,9 @@ static int ufs_sprd_rpmb_security_in(struct scsi_device *sdev,
 			__func__, ret);
 
 retry:
-	ret = scsi_execute(sdev, cmd, DMA_FROM_DEVICE, frames, alloc_len,
-			   sense, &sshdr, SEC_PROTOCOL_TIMEOUT,
-			   SEC_PROTOCOL_RETRIES, 0, 0, NULL);
+	ret = scsi_execute_cmd(sdev, cmd, REQ_OP_DRV_IN, frames, alloc_len,
+			       SEC_PROTOCOL_TIMEOUT, SEC_PROTOCOL_RETRIES,
+			       &exec_args);
 
 	if (ret && scsi_sense_valid(&sshdr) &&
 	    sshdr.sense_key == UNIT_ATTENTION &&
@@ -163,13 +174,13 @@ retry:
 }
 
 static int ufs_rpmb_cmd_seq(struct device *dev,
-			    struct rpmb_cmd *cmds, u32 ncmds)
+			    struct sprd_rpmb_cmd *cmds, u32 ncmds)
 {
 	unsigned long flags;
 	struct ufs_hba *hba = dev_get_drvdata(dev);
 	struct ufs_sprd_host *host = ufshcd_get_variant(hba);
 	struct scsi_device *sdev;
-	struct rpmb_cmd *cmd;
+	struct sprd_rpmb_cmd *cmd;
 	int i;
 	int ret;
 
@@ -202,14 +213,14 @@ static int ufs_rpmb_cmd_seq(struct device *dev,
 	return ret;
 }
 
-static struct rpmb_ops ufshcd_rpmb_dev_ops = {
+static struct sprd_rpmb_ops ufshcd_rpmb_dev_ops = {
 	.cmd_seq = ufs_rpmb_cmd_seq,
-	.type = RPMB_TYPE_UFS,
+	.type = SPRD_RPMB_TYPE_UFS,
 };
 
 void ufs_sprd_rpmb_add(struct ufs_hba *hba)
 {
-	struct rpmb_dev *rdev;
+	struct sprd_rpmb_dev *rdev;
 	struct ufs_sprd_host *host = ufshcd_get_variant(hba);
 	u8 rw_size;
 	int ret;
@@ -232,7 +243,7 @@ void ufs_sprd_rpmb_add(struct ufs_hba *hba)
 	ufshcd_rpmb_dev_ops.reliable_wr_cnt = rw_size;
 
 	ret = scsi_device_get(host->sdev_ufs_rpmb);
-	rdev = rpmb_dev_register(hba->dev, &ufshcd_rpmb_dev_ops);
+	rdev = sprd_rpmb_dev_register(hba->dev, &ufshcd_rpmb_dev_ops);
 	if (IS_ERR(rdev)) {
 		dev_warn(hba->dev, "%s: cannot register to rpmb %ld\n",
 			 dev_name(hba->dev), PTR_ERR(rdev));
@@ -254,7 +265,7 @@ void ufs_sprd_rpmb_remove(struct ufs_hba *hba)
 	if (!host || !host->sdev_ufs_rpmb)
 		return;
 
-	rpmb_dev_unregister(hba->dev);
+	sprd_rpmb_dev_unregister(hba->dev);
 	scsi_device_put(host->sdev_ufs_rpmb);
 	host->sdev_ufs_rpmb = NULL;
 }

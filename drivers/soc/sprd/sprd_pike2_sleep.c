@@ -17,6 +17,7 @@
 #include <linux/mfd/syscon.h>
 #include <dt-bindings/soc/sprd,pike2-mask.h>
 #include <dt-bindings/soc/sprd,pike2-regs.h>
+#include <linux/of.h>
 #include <linux/of_device.h>
 #include <linux/cpuidle-sprd.h>
 #include <linux/tick.h>

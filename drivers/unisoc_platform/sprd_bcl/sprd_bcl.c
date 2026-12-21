@@ -391,7 +391,7 @@ static int sprd_bcl_probe(struct platform_device *pdev)
 	bcl_data->bcl_vbat_thres_offset = 0;
 
 	sprd_bcl_cfg.drv_data = bcl_data;
-	sprd_bcl_cfg.of_node = np;
+	sprd_bcl_cfg.fwnode = of_fwnode_handle(np);
 	bcl_data->bcl_psy = devm_power_supply_register(dev, &sprd_bcl_desc, &sprd_bcl_cfg);
 	if (IS_ERR(bcl_data->bcl_psy)) {
 		dev_err(dev, "failed to register power supply");
@@ -402,8 +402,8 @@ static int sprd_bcl_probe(struct platform_device *pdev)
 	bcl_data->ops.set_emul_temp = sprd_bcl_set_level;
 	platform_set_drvdata(pdev, bcl_data);
 	bcl_data->dev = dev;
-	bcl_data->tz_dev = thermal_zone_device_register("bcl-thmzone", 0, 0,
-							bcl_data, &bcl_data->ops, NULL, 0, 0);
+	bcl_data->tz_dev = thermal_tripless_zone_device_register("bcl-thmzone",
+								 bcl_data, &bcl_data->ops, NULL);
 	if (IS_ERR(bcl_data->tz_dev))
 		return PTR_ERR(bcl_data->tz_dev);
 
@@ -441,14 +441,12 @@ static int sprd_bcl_probe(struct platform_device *pdev)
 	return 0;
 }
 
-static int sprd_bcl_remove(struct platform_device *pdev)
+static void sprd_bcl_remove(struct platform_device *pdev)
 {
 	if (!IS_ERR_OR_NULL(bcl_data->tz_dev))
 		thermal_zone_device_unregister(bcl_data->tz_dev);
 	if (work_pending(&bcl_data->notify_thermald_work))
 		cancel_work_sync(&bcl_data->notify_thermald_work);
-
-	return 0;
 }
 
 static const struct of_device_id sprd_bcl_of_match[] = {

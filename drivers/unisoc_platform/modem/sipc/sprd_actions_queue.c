@@ -98,7 +98,6 @@ void *sprd_create_action_queue(char *name, do_actions do_function,
 			       void *data, int sched_priority)
 {
 	struct sprd_actions_queue *aq;
-	struct sched_param param = {.sched_priority = sched_priority};
 
 	if (!do_function || !name)
 		return NULL;
@@ -117,11 +116,12 @@ void *sprd_create_action_queue(char *name, do_actions do_function,
 	aq->name = name;
 	aq->do_function = do_function;
 	aq->data = data;
+	aq->sched_priority = sched_priority;
 
 	spin_lock_init(&aq->action_lock);
 	init_waitqueue_head(&aq->action_wait);
 
-	sched_setscheduler(aq->thread, SCHED_FIFO, &param);
+	sched_set_fifo(aq->thread);
 	wake_up_process(aq->thread);
 
 	return aq;

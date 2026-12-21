@@ -1907,8 +1907,7 @@ static int bq2560x_charger_detect_device(struct bq2560x_charger_info *info)
 	return ret;
 }
 
-static int bq2560x_charger_probe(struct i2c_client *client,
-		const struct i2c_device_id *id)
+static int bq2560x_charger_probe(struct i2c_client *client)
 {
 	struct i2c_adapter *adapter = to_i2c_adapter(client->dev.parent);
 	struct device *dev = &client->dev;
@@ -2015,7 +2014,7 @@ static int bq2560x_charger_probe(struct i2c_client *client,
 	init_completion(&info->probe_init);
 
 	charger_cfg.drv_data = info;
-	charger_cfg.of_node = dev->of_node;
+	charger_cfg.fwnode = dev_fwnode(dev);
 	if (info->role == BQ2560X_ROLE_MASTER_DEFAULT) {
 		info->psy_usb = devm_power_supply_register(dev,
 							   &bq2560x_charger_desc,
@@ -2068,7 +2067,7 @@ static int bq2560x_charger_probe(struct i2c_client *client,
 	info->irq_gpio = of_get_named_gpio(info->dev->of_node, "irq-gpio", 0);
 	if (gpio_is_valid(info->irq_gpio)) {
 		ret = devm_gpio_request_one(info->dev, info->irq_gpio,
-					    GPIOF_DIR_IN, "bq2560x_int");
+					    GPIOF_IN, "bq2560x_int");
 		if (!ret)
 			info->client->irq = gpio_to_irq(info->irq_gpio);
 		else

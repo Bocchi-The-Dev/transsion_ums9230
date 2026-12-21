@@ -301,7 +301,7 @@ struct sc27xx_typec *typec_sc;
 /* during dr_swap, begin --> 1  end --> 0  */
 static atomic_t pd_dr_swap_event;
 /* interrupt, attach --> 1  detach --> 0  */
-static atomic_t typec_attach;
+static atomic_t sc27xx_typec_attach;
 
 static int sc27xx_typec_set_rp_rd(enum sprd_typec_cc_status cc);
 static int sc27xx_typec_set_rp_level(enum sprd_typec_cc_status cc);
@@ -318,16 +318,16 @@ int sc27xx_get_dr_swap_executing(void)
 }
 EXPORT_SYMBOL_GPL(sc27xx_get_dr_swap_executing);
 
-/* set typec_attach */
+/* set sc27xx_typec_attach */
 void sc27xx_set_current_status_detach_or_attach(int event)
 {
-	atomic_set(&typec_attach, event);
+	atomic_set(&sc27xx_typec_attach, event);
 }
 
-/* get typec_attach */
+/* get sc27xx_typec_attach */
 int sc27xx_get_current_status_detach_or_attach(void)
 {
-	return atomic_read(&typec_attach);
+	return atomic_read(&sc27xx_typec_attach);
 }
 EXPORT_SYMBOL_GPL(sc27xx_get_current_status_detach_or_attach);
 
@@ -1679,7 +1679,7 @@ error:
 	return ret;
 }
 
-static int sc27xx_typec_remove(struct platform_device *pdev)
+static void sc27xx_typec_remove(struct platform_device *pdev)
 {
 	struct sc27xx_typec *sc = platform_get_drvdata(pdev);
 
@@ -1688,8 +1688,6 @@ static int sc27xx_typec_remove(struct platform_device *pdev)
 	sc27xx_typec_disconnect(sc, 0);
 	if (!sc->use_pdhub_c2c)
 		typec_unregister_port(sc->port);
-
-	return 0;
 }
 
 static const struct of_device_id typec_sprd_match[] = {
@@ -1709,5 +1707,6 @@ static struct platform_driver sc27xx_typec_driver = {
 	},
 };
 module_platform_driver(sc27xx_typec_driver);
+MODULE_DESCRIPTION("Spreadtrum SC27xx Type-C driver");
 MODULE_LICENSE("GPL v2");
 

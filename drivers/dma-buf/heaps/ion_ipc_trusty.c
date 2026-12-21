@@ -262,4 +262,5 @@ void ion_tipc_exit(void)
 	ion_tipc_disconnect(ion_tipc);
 }
 EXPORT_SYMBOL_GPL(ion_tipc_exit);
+MODULE_DESCRIPTION("Unisoc ION Trusty IPC helper");
 MODULE_LICENSE("GPL v2");

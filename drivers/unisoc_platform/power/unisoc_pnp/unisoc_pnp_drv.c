@@ -220,26 +220,26 @@ static int sprd_pnp_probe(struct platform_device *pdev)
  * sprd_pnp_remove - remove the pnp driver
  */
 
-static int sprd_pnp_remove(struct platform_device *pdev)
+static void sprd_pnp_remove(struct platform_device *pdev)
 {
 	int ret;
 
 	ret = unregister_cpufreq_notify_info(sprd_pnp_data);
 	if (ret) {
 		SPRD_PNP_ERR("%s: Failed to unregister cpu freq trace info\n", __func__);
-		return ret;
+		return;
 	}
 
 	ret = unregister_cpuidle_trace_info(sprd_pnp_data);
 	if (ret) {
 		SPRD_PNP_ERR("%s: Failed to unregister cpu idle trace info\n", __func__);
-		return ret;
+		return;
 	}
 #if ENABLE_PNP_GPU_INFO
 	ret = unregister_gpufreq_trace_info(sprd_pnp_data);
 	if (ret) {
 		SPRD_PNP_ERR("%s: Failed to unregister gpu freq trace info\n", __func__);
-		return ret;
+		return;
 	}
 #endif
 
@@ -247,16 +247,13 @@ static int sprd_pnp_remove(struct platform_device *pdev)
 		ret = kthread_stop(sprd_pnp_data->wait_thread_task);
 		if (ret) {
 			SPRD_PNP_ERR("%s: kthread_stop failed!\n", __func__);
-			return ret;
+			return;
 		}
 		sprd_pnp_data->wait_thread_task = NULL;
 	}
 
 	remove_proc_entry("sprd_pnp", NULL);
-	kfree(sprd_pnp_data);
 	sprd_pnp_data = NULL;
-
-	return 0;
 }
 
 static const struct of_device_id sprd_pnp_of_match[] = {

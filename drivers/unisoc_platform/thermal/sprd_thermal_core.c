@@ -16,7 +16,6 @@
 #include <linux/thermal.h>
 #include <trace/hooks/thermal.h>
 #include <trace/hooks/cpufreq.h>
-#include <trace/events/power.h>
 #include "../../../drivers/thermal/thermal_core.h"
 
 #define INVALID_TRIP -1
@@ -88,7 +87,7 @@ static const struct attribute *ipa_freq_attrs[] = {
 	NULL,
 };
 
-static void unisoc_thermal_register(void *data, struct cpufreq_policy *policy)
+static void __maybe_unused unisoc_thermal_register(void *data, struct cpufreq_policy *policy)
 {
 	struct sprd_thermal_ctl *thm_ctl;
 
@@ -126,14 +125,7 @@ static void get_ipa_trips(struct thermal_zone_device *tz)
 	bool found_first_passive = false;
 
 	for (i = 0; i < tz->num_trips; i++) {
-		enum thermal_trip_type type;
-		int ret;
-
-		ret = tz->ops->get_trip_type(tz, i, &type);
-		if (ret) {
-			dev_warn(&tz->device, "Failed to get trip point %d type: %d\n", i, ret);
-			continue;
-		}
+		enum thermal_trip_type type = tz->trips[i].trip.type;
 
 		if (type == THERMAL_TRIP_PASSIVE) {
 			if (!found_first_passive) {
@@ -161,7 +153,7 @@ static void get_ipa_trips(struct thermal_zone_device *tz)
 }
 
 /* thermal power throttle control */
-static void unisoc_enable_thermal_power_throttle(void *data, bool *enable)
+static void __maybe_unused unisoc_enable_thermal_power_throttle(void *data, bool *enable)
 {
 	need_update = false;
 
@@ -185,7 +177,7 @@ static void __maybe_unused unisoc_thermal_power_throttle_update(void *data,
 }
 
 /* modify IPA power_range by user_power_range */
-static void unisoc_thermal_power_cap(void *data, unsigned int *power_range)
+static void __maybe_unused unisoc_thermal_power_cap(void *data, unsigned int *power_range)
 {
 	if (user_power_range && user_power_range < *power_range) {
 		pr_debug("power_range %u, user_power_range %u\n",
@@ -197,34 +189,13 @@ static void unisoc_thermal_power_cap(void *data, unsigned int *power_range)
 /* systrace for cpufreq cooling device */
 static void cpufreq_cooling_systrace(int cluster_id, unsigned int freq)
 {
-	switch (cluster_id) {
-	case 0:
-		trace_clock_set_rate(FTRACE_CLUS0_LIMIT_FREQ_NAME,
-			freq, smp_processor_id());
-		break;
-
-	case 1:
-		trace_clock_set_rate(FTRACE_CLUS1_LIMIT_FREQ_NAME,
-			freq, smp_processor_id());
-		break;
-
-	case 2:
-		trace_clock_set_rate(FTRACE_CLUS2_LIMIT_FREQ_NAME,
-			freq, smp_processor_id());
-		break;
-
-	default:
-		break;
-	}
-
-	trace_clock_set_rate("thermal-user-power-range",
-		user_power_range, smp_processor_id());
+	/* trace_clock_set_rate() was removed from <trace/events/power.h> in Linux 6.16 */
 }
 
 /* Debug info for cpufreq cooling device */
 static void cpufreq_cdev_debug(struct cpufreq_policy *policy, unsigned int target_freq)
 {
-	int ret, control_temp, cluster_id = -1;
+	int control_temp, cluster_id = -1;
 	struct sprd_thermal_ctl *thm_ctl;
 
 	list_for_each_entry(thm_ctl, &thermal_policy_list, node) {
@@ -237,11 +208,11 @@ static void cpufreq_cdev_debug(struct cpufreq_policy *policy, unsigned int targe
 	if (cluster_id < 0)
 		return;
 
-	if (trip_control < 0)
+	if (trip_control < 0 || trip_control >= soc_tz->num_trips)
 		goto out;
 
-	ret = soc_tz->ops->get_trip_temp(soc_tz, trip_control, &control_temp);
-	if (!ret && (soc_tz->temperature >= (control_temp - 5000) || user_power_range)) {
+	control_temp = soc_tz->trips[trip_control].trip.temperature;
+	if (soc_tz->temperature >= (control_temp - 5000) || user_power_range) {
 		if (target_freq != last_target_freq[cluster_id]) {
 			pr_info("temp:%d clus%d target_max_freq:%u, cpu online:%d, user_power:%u\n",
 				soc_tz->temperature, cluster_id, target_freq,
@@ -304,7 +275,7 @@ static unsigned int get_user_min_freq(struct cpufreq_policy *policy)
 	return var;
 }
 
-static void unisoc_modify_thermal_target_freq(void *data,
+static void __maybe_unused unisoc_modify_thermal_target_freq(void *data,
 		struct cpufreq_policy *policy, unsigned int *target_freq)
 {
 	unsigned int curr_max_freq, user_min_freq;
@@ -326,7 +297,7 @@ static void unisoc_modify_thermal_target_freq(void *data,
 }
 
 /* modify request frequency */
-static void unisoc_modify_thermal_request_freq(void *data,
+static void __maybe_unused unisoc_modify_thermal_request_freq(void *data,
 		struct cpufreq_policy *policy, unsigned long *request_freq)
 {
 	*request_freq = cpufreq_quick_get_max(policy->cpu);
@@ -338,15 +309,13 @@ static int thermal_temp_debug(struct thermal_zone_device *tz)
 	int crit_temp = 0, warn_temp;
 	int ret = -EPERM;
 	int count;
-	enum thermal_trip_type type;
 
 	for (count = 0; count < tz->num_trips; count++) {
-		ret = tz->ops->get_trip_type(tz, count, &type);
-		if (!ret && type == THERMAL_TRIP_CRITICAL) {
-			ret = tz->ops->get_trip_temp(tz, count,
-				&crit_temp);
+		if (tz->trips[count].trip.type == THERMAL_TRIP_CRITICAL) {
+			crit_temp = tz->trips[count].trip.temperature;
 			warn_temp = crit_temp - 5000;
-			if (!ret && tz->temperature > warn_temp)
+			ret = 0;
+			if (tz->temperature > warn_temp)
 				pr_alert_ratelimited("tz id=%d type=%s temperature reached %d\n",
 					tz->id, tz->type, tz->temperature);
 			break;
@@ -356,7 +325,7 @@ static int thermal_temp_debug(struct thermal_zone_device *tz)
 	return ret;
 }
 
-static void unisoc_get_thermal_zone_device(void *data, struct thermal_zone_device *tz)
+static void __maybe_unused unisoc_get_thermal_zone_device(void *data, struct thermal_zone_device *tz)
 {
 	thermal_temp_debug(tz);
 }
@@ -474,6 +443,7 @@ static int sprd_thermal_ctl_init(void)
 
 	get_ipa_trips(soc_tz);
 
+#ifdef CONFIG_SPRD_THERMAL_VH
 	register_trace_android_vh_thermal_register(unisoc_thermal_register, NULL);
 	register_trace_android_vh_enable_thermal_power_throttle(
 					unisoc_enable_thermal_power_throttle, NULL);
@@ -485,6 +455,7 @@ static int sprd_thermal_ctl_init(void)
 	register_trace_android_vh_modify_thermal_target_freq(unisoc_modify_thermal_target_freq, NULL);
 	register_trace_android_vh_modify_thermal_request_freq(unisoc_modify_thermal_request_freq, NULL);
 	register_trace_android_vh_get_thermal_zone_device(unisoc_get_thermal_zone_device, NULL);
+#endif
 
 	return 0;
 
@@ -508,14 +479,18 @@ static void sprd_thermal_ctl_exit(void)
 	struct sprd_thermal_ctl *thm_ctl, *tmp_thm_ctl;
 
 	cpufreq_unregister_notifier(&cpufreq_policy_notify, CPUFREQ_POLICY_NOTIFIER);
+#ifdef CONFIG_SPRD_THERMAL_VH
 	unregister_trace_android_vh_thermal_register(unisoc_thermal_register, NULL);
+#endif
 
 	list_for_each_entry_safe(thm_ctl, tmp_thm_ctl, &thermal_policy_list, node) {
-		sysfs_remove_files(&thm_ctl->policy->kobj, ipa_freq_attrs);
+		if (thm_ctl->policy)
+			sysfs_remove_files(&thm_ctl->policy->kobj, ipa_freq_attrs);
 		list_del(&thm_ctl->node);
 		kfree(thm_ctl);
 	}
 
+#ifdef CONFIG_SPRD_THERMAL_VH
 	unregister_trace_android_vh_enable_thermal_power_throttle(
 						unisoc_enable_thermal_power_throttle, NULL);
 #ifdef CONFIG_SPRD_THERMAL_THROTTLE_UPDATE_VH
@@ -526,6 +501,7 @@ static void sprd_thermal_ctl_exit(void)
 	unregister_trace_android_vh_modify_thermal_target_freq(unisoc_modify_thermal_target_freq, NULL);
 	unregister_trace_android_vh_modify_thermal_request_freq(unisoc_modify_thermal_request_freq, NULL);
 	unregister_trace_android_vh_get_thermal_zone_device(unisoc_get_thermal_zone_device, NULL);
+#endif
 
 	device_remove_file(&soc_tz->device, &dev_attr_thm_enable);
 	device_remove_file(&soc_tz->device, &dev_attr_user_power_range);

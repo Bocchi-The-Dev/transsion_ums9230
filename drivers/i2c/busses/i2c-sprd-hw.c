@@ -329,7 +329,7 @@ static u32 sprd_i2c_hw_func(struct i2c_adapter *adap)
 }
 
 static const struct i2c_algorithm sprd_i2c_hw_algo = {
-	.master_xfer = sprd_i2c_hw_master_xfer,
+	.xfer = sprd_i2c_hw_master_xfer,
 	.functionality = sprd_i2c_hw_func,
 };
 
@@ -556,13 +556,13 @@ err_rpm_put:
 	return ret;
 }
 
-static int sprd_i2c_hw_remove(struct platform_device *pdev)
+static void sprd_i2c_hw_remove(struct platform_device *pdev)
 {
 	struct sprd_i2c_hw *i2c_dev = platform_get_drvdata(pdev);
 	int ret = pm_runtime_get_sync(i2c_dev->dev);
 
 	if (ret < 0)
-		return ret;
+		return;
 
 	i2c_del_adapter(&i2c_dev->adap);
 	clk_disable_unprepare(i2c_dev->clk_hw);
@@ -570,7 +570,6 @@ static int sprd_i2c_hw_remove(struct platform_device *pdev)
 
 	pm_runtime_put_noidle(i2c_dev->dev);
 	pm_runtime_disable(i2c_dev->dev);
-	return 0;
 }
 
 static int __maybe_unused sprd_i2c_hw_suspend_noirq(struct device *pdev)

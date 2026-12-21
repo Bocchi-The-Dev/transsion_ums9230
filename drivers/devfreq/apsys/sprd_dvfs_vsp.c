@@ -709,9 +709,8 @@ ret:
 	return ret;
 }
 
-static int vsp_dvfs_remove(struct platform_device *pdev)
+static void vsp_dvfs_remove(struct platform_device *pdev)
 {
-	return 0;
 }
 
 static __maybe_unused int vsp_dvfs_suspend(struct device *dev)

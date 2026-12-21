@@ -284,6 +284,16 @@ config TURRIS_MOX_RWTM_KEYCTL
 
 endif # TURRIS_MOX_RWTM
 
+config SPRD_SIP_FW
+	tristate "sprd SoC implementation-specific services"
+	depends on ARCH_SPRD || COMPILE_TEST
+	default m if ARCH_SPRD
+	help
+	  Provides interfaces to SoC implementation-specific services on sprd
+	  platform, for example secure platform initialization, configuration,
+	  debug services and clock or power control services. This function is
+	  based on ARM SMC call.
+
 source "drivers/firmware/arm_ffa/Kconfig"
 source "drivers/firmware/broadcom/Kconfig"
 source "drivers/firmware/cirrus/Kconfig"

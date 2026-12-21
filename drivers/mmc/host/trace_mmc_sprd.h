@@ -43,7 +43,7 @@ TRACE_EVENT(mmc_cmd_send,
 		__entry->blk_addr = mrq->data ? mrq->data->blk_addr : 0;
 		__entry->mrq = mrq;
 		__entry->p_mrq = p_mrq ? p_mrq : 0;
-		__assign_str(name, mmc_hostname(host));
+		__assign_str(name);
 	),
 
 	TP_printk("mmc_cmd_send %s dev=%d mmc_request[%p]: p_mrq=%p cmd_opcode=%u cmd_arg=0x%x cmd_task_id=%u cmd_sbc_task_id=%u cmd_flags=0x%x tag=%d blocks=%u block_size=%u blk_addr=%u",
@@ -72,7 +72,7 @@ TRACE_EVENT(mmc_cmd_done,
 		__entry->cmd_resp = mrq->cmd ? mrq->cmd->resp[0] : 0;
 		__entry->cmd_retries = mrq->cmd ? mrq->cmd->retries : 0;
 		__entry->tag = mrq->tag;
-		__assign_str(name, mmc_hostname(host));
+		__assign_str(name);
 		__entry->mrq = mrq;
 	),
 

@@ -430,7 +430,7 @@ static struct sprd_limit_data device_array[MAX_DEVICE_NUM] = {
 	},
 };
 
-static int sprd_freq_limit_driver_remove(struct platform_device *pdev)
+static void sprd_freq_limit_driver_remove(struct platform_device *pdev)
 {
 	struct sprd_limit_data *limit_device;
 	int i;
@@ -442,8 +442,6 @@ static int sprd_freq_limit_driver_remove(struct platform_device *pdev)
 
 		limit_device->device_exit();
 	}
-
-	return 0;
 }
 
 static int sprd_freq_limit_driver_probe(struct platform_device *pdev)

@@ -28,9 +28,10 @@
 #endif
 
 #ifdef CONFIG_OF
+#include <linux/of.h>
 #include <linux/of_device.h>
 #endif
-#include <trace/events/thermal.h>
+#include "../../../drivers/thermal/thermal_core.h"
 
 #if IS_ENABLED(CONFIG_UNISOC_SCHED)
 #include "../sched/uni_sched.h"
@@ -467,7 +468,7 @@ static int cpu_set_cur_state(struct thermal_cooling_device *cdev,
 	struct thermal_governor *governor = cpu_tz->governor;
 
 	/* the cpu_tz governor should be the same as GOV_NAME */
-	if (strncmp(governor->name, GOV_NAME, sizeof(GOV_NAME)))
+	if (!governor || strncmp(governor->name, GOV_NAME, sizeof(GOV_NAME)))
 		return -EINVAL;
 
 	/* Request state should be less than max_level */
@@ -658,7 +659,7 @@ cpu_cooling_register(struct device_node *np,
 		goto cpu_cdev;
 	}
 
-	ret = ida_simple_get(&cpu_ida, 0, 0, GFP_KERNEL);
+	ret = ida_alloc(&cpu_ida, GFP_KERNEL);
 	if (ret < 0) {
 		cdev = ERR_PTR(ret);
 		goto free_table;
@@ -744,7 +745,7 @@ cpu_cooling_register(struct device_node *np,
 free_thread:
 	kthread_stop(thread);
 remove_ida:
-	ida_simple_remove(&cpu_ida, cpu_cdev->id);
+	ida_free(&cpu_ida, cpu_cdev->id);
 free_table:
 	kfree(cpu_cdev->table);
 cpu_cdev:
@@ -763,7 +764,7 @@ static int cpu_cooling_unregister(struct thermal_cooling_device *cdev)
 	cpu_set_cur_state(cdev, 0);
 	kthread_stop(cpu_cdev->update_thread);
 	thermal_cooling_device_unregister(cpu_cdev->cdev);
-	ida_simple_remove(&cpu_ida, cpu_cdev->id);
+	ida_free(&cpu_ida, cpu_cdev->id);
 	kfree(cpu_cdev->table);
 	kfree(cpu_cdev);
 
@@ -973,18 +974,18 @@ static int get_all_core_temp(int cluster_id, int cpu)
 	cpc = &cluster_data[cluster_id];
 	for (i = 0; i < (cpc->nsensor); i++) {
 		tz = cpc->thm_zones[i];
-		if (!tz || IS_ERR(tz) || !tz->ops->get_temp) {
+		if (!tz || IS_ERR(tz)) {
 			pr_err("get thermal zone failed\n");
 			return -1;
 		}
 
-		ret = tz->ops->get_temp(tz, &(cpc->core_temp[cpu+i]));
+		ret = thermal_zone_get_temp(tz, &(cpc->core_temp[cpu+i]));
 		if (ret) {
-			pr_err("get thermal %s temp failed\n", tz->type);
+			pr_err("get thermal %s temp failed\n", thermal_zone_device_type(tz));
 			return -1;
 		}
 
-		pr_debug("%s:%d\n", tz->type, cpc->core_temp[cpu+i]);
+		pr_debug("%s:%d\n", thermal_zone_device_type(tz), cpc->core_temp[cpu+i]);
 	}
 
 	return ret;

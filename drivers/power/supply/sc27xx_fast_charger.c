@@ -625,7 +625,7 @@ static int sc27xx_fchg_probe(struct platform_device *pdev)
 	}
 
 	charger_cfg.drv_data = info;
-	charger_cfg.of_node = np;
+	charger_cfg.fwnode = of_fwnode_handle(np);
 
 	info->psy_usb = devm_power_supply_register(&pdev->dev,
 						   &sc27xx_fchg_desc,
@@ -638,12 +638,11 @@ static int sc27xx_fchg_probe(struct platform_device *pdev)
 	return 0;
 }
 
-static int sc27xx_fchg_remove(struct platform_device *pdev)
+static void sc27xx_fchg_remove(struct platform_device *pdev)
 {
 	struct sc27xx_fchg_info *info = platform_get_drvdata(pdev);
 
 	cancel_delayed_work_sync(&info->work);
-	return 0;
 }
 
 static void sc27xx_fchg_shutdown(struct platform_device *pdev)

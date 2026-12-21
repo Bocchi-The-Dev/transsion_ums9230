@@ -22,6 +22,7 @@
 #include <linux/printk.h>
 #include <linux/scatterlist.h>
 #include <linux/slab.h>
+#include <linux/sprd_iommu.h>
 #include <linux/swiotlb.h>
 #include <linux/vmalloc.h>
 
@@ -355,6 +356,7 @@ static void system_heap_dma_buf_release(struct dma_buf *dmabuf)
 		__free_pages(page, compound_order(page));
 	}
 	sg_free_table(table);
+	sprd_iommu_notifier_call_chain((void *)buffer);
 	kfree(buffer);
 }
 

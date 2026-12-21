@@ -1432,7 +1432,7 @@ static int aw32257_charger_set_status(struct aw32257_device *info,
 int aw32257_charger_get_battery_cur(struct power_supply *psy,
 				    struct aw32257_charge_current *cur)
 {
-	struct device_node *battery_np;
+	struct device_node *battery_np, *psy_np;
 	const char *value;
 	int err;
 
@@ -1445,13 +1445,17 @@ int aw32257_charger_get_battery_cur(struct power_supply *psy,
 	cur->unknown_cur = -EINVAL;
 	cur->unknown_limit = -EINVAL;
 
-	if (!psy->of_node) {
+	psy_np = dev_of_node(&psy->dev);
+	if (!psy_np && psy->dev.parent)
+		psy_np = dev_of_node(psy->dev.parent);
+
+	if (!psy_np) {
 		dev_warn(&psy->dev, "%s currently only supports devicetree\n",
 			 __func__);
 		return -ENXIO;
 	}
 
-	battery_np = of_parse_phandle(psy->of_node, "monitored-battery", 0);
+	battery_np = of_parse_phandle(psy_np, "monitored-battery", 0);
 	if (!battery_np)
 		return -ENODEV;
 
@@ -1570,16 +1574,14 @@ static enum power_supply_property aw32257_power_supply_props[] = {
 	POWER_SUPPLY_PROP_MANUFACTURER,
 };
 
-static enum power_supply_usb_type aw32257_usb_types[] = {
-	POWER_SUPPLY_USB_TYPE_UNKNOWN,
-	POWER_SUPPLY_USB_TYPE_SDP,
-	POWER_SUPPLY_USB_TYPE_DCP,
-	POWER_SUPPLY_USB_TYPE_CDP,
-	POWER_SUPPLY_USB_TYPE_C,
-	POWER_SUPPLY_USB_TYPE_PD,
-	POWER_SUPPLY_USB_TYPE_PD_DRP,
-	POWER_SUPPLY_USB_TYPE_APPLE_BRICK_ID
-};
+#define AW32257_USB_TYPES (BIT(POWER_SUPPLY_USB_TYPE_UNKNOWN) | \
+			   BIT(POWER_SUPPLY_USB_TYPE_SDP) | \
+			   BIT(POWER_SUPPLY_USB_TYPE_DCP) | \
+			   BIT(POWER_SUPPLY_USB_TYPE_CDP) | \
+			   BIT(POWER_SUPPLY_USB_TYPE_C) | \
+			   BIT(POWER_SUPPLY_USB_TYPE_PD) | \
+			   BIT(POWER_SUPPLY_USB_TYPE_PD_DRP) | \
+			   BIT(POWER_SUPPLY_USB_TYPE_APPLE_BRICK_ID))
 
 static int aw32257_property_is_writeable(struct power_supply *psy,
 					 enum power_supply_property psp)
@@ -1762,9 +1764,8 @@ static int aw32257_power_supply_init(struct aw32257_device *bq,
 	bq->charger_desc.get_property = aw32257_power_supply_get_property;
 	bq->charger_desc.set_property = aw32257_power_supply_set_property;
 	bq->charger_desc.property_is_writeable = aw32257_property_is_writeable;
-	bq->charger_desc.usb_types = aw32257_usb_types;
-	bq->charger_desc.num_usb_types = ARRAY_SIZE(aw32257_usb_types);
-	psy_cfg.of_node = np;
+	bq->charger_desc.usb_types = AW32257_USB_TYPES;
+	psy_cfg.fwnode = of_fwnode_handle(np);
 
 	ret = aw32257_detect_chip(bq);
 
@@ -2161,10 +2162,10 @@ error_3:
 	return ret;
 }
 
-static int aw32257_probe(struct i2c_client *client,
-			 const struct i2c_device_id *id)
+static int aw32257_probe(struct i2c_client *client)
 {
 	int ret;
+	const struct i2c_device_id *id = i2c_client_get_device_id(client);
 	struct platform_device *regmap_pdev;
 	struct aw32257_device *bq;
 	struct device *dev = &client->dev;
@@ -2181,10 +2182,10 @@ static int aw32257_probe(struct i2c_client *client,
 	if (!bq)
 		return -ENOMEM;
 
-	if (id)
+	if (id) {
 		bq->chip = id->driver_data;
-
-	dev_info(dev, "id name = %s\n", id->name);
+		dev_info(dev, "id name = %s\n", id->name);
+	}
 	bq->dev = dev;
 	bq->mode = AW32257_MODE_OFF;
 	bq->reported_mode = AW32257_MODE_OFF;

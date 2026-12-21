@@ -335,8 +335,7 @@ static int sprd_vchg_detect_init(struct sprd_vchg_info *info, struct power_suppl
 	}
 
 	dev = info->dev;
-	info->sprd_vchg_ws = wakeup_source_create("sprd_vchg_wakelock");
-	wakeup_source_add(info->sprd_vchg_ws);
+	info->sprd_vchg_ws = wakeup_source_register(NULL, "sprd_vchg_wakelock");
 
 	info->psy = psy;
 	INIT_WORK(&info->sprd_vchg_work, sprd_vchg_work);
@@ -406,7 +405,7 @@ err_reg_usb:
 #endif
 
 remove_wakeup:
-	wakeup_source_remove(info->sprd_vchg_ws);
+	wakeup_source_unregister(info->sprd_vchg_ws);
 
 	return ret;
 }
@@ -439,6 +438,7 @@ static void sprd_vchg_remove(struct sprd_vchg_info *info)
 	cancel_work_sync(&info->ignore_hard_reset_work);
 #endif
 	cancel_work_sync(&info->sprd_vchg_work);
+	wakeup_source_unregister(info->sprd_vchg_ws);
 }
 
 static void sprd_vchg_shutdown(struct sprd_vchg_info *info)

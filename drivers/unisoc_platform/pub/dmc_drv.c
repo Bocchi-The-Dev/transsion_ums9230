@@ -652,7 +652,7 @@ free_proc_create:
 	return result;
 }
 
-static int sprd_dmc_remove(struct platform_device *pdev)
+static void sprd_dmc_remove(struct platform_device *pdev)
 {
 	if (drv_data.property) {
 		remove_proc_entry(DDR_PROPERTY_NAME, drv_data.proc_dir);
@@ -680,8 +680,6 @@ static int sprd_dmc_remove(struct platform_device *pdev)
 	}
 
 	atomic_notifier_chain_unregister(&panic_notifier_list, &dmc_panic_event_nb);
-
-	return 0;
 }
 
 static const struct of_device_id sprd_dmc_of_match[] = {

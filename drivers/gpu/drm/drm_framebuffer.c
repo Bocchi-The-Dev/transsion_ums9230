@@ -1076,8 +1076,17 @@ retry:
 			goto unlock;
 	}
 
-	if (plane_mask)
+	if (plane_mask) {
+		/*
+		 * Unisoc sprd-drm parity (5.15 sprd_atomic_remove_fb): skip
+		 * synchronous disable commit so DPU R5P0 does not unmap active
+		 * scanout IOMMU PTEs before the next atomic flip.
+		 */
+		if (dev->driver && dev->driver->name &&
+		    !strcmp(dev->driver->name, "sprd"))
+			goto unlock;
 		ret = drm_atomic_commit(state);
+	}
 
 unlock:
 	if (ret == -EDEADLK) {

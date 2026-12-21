@@ -813,12 +813,11 @@ rndis_bind(struct usb_configuration *c, struct usb_function *f)
 	 * with list_for_each_entry, so we assume no race condition
 	 * with regard to rndis_opts->bound access
 	 */
-	if (!rndis_opts->bound) {
+	if (!device_is_registered(&rndis_opts->net->dev) && !rndis_opts->borrowed_net) {
 		sprd_gether_set_gadget(rndis_opts->net, cdev->gadget);
 		status = sprd_gether_register_netdev(rndis_opts->net);
 		if (status)
 			goto fail;
-		rndis_opts->bound = true;
 	}
 
 	us = usb_gstrings_attach(cdev, rndis_strings,
@@ -958,11 +957,11 @@ void sprd_rndis_borrow_net(struct usb_function_instance *f, struct net_device *n
 	struct f_rndis_opts *opts;
 
 	opts = container_of(f, struct f_rndis_opts, func_inst);
-	if (opts->bound)
+	if (device_is_registered(&opts->net->dev))
 		sprd_gether_cleanup(netdev_priv(opts->net));
 	else
 		free_netdev(opts->net);
-	opts->borrowed_net = opts->bound = true;
+	opts->borrowed_net = true;
 	opts->net = net;
 }
 EXPORT_SYMBOL_GPL(sprd_rndis_borrow_net);
@@ -1020,7 +1019,7 @@ static void rndis_free_inst(struct usb_function_instance *f)
 
 	opts = container_of(f, struct f_rndis_opts, func_inst);
 	if (!opts->borrowed_net) {
-		if (opts->bound)
+		if (device_is_registered(&opts->net->dev))
 			sprd_gether_cleanup(netdev_priv(opts->net));
 		else
 			free_netdev(opts->net);
@@ -1172,5 +1171,6 @@ static struct usb_function *rndis_alloc(struct usb_function_instance *fi)
 }
 
 DECLARE_USB_FUNCTION_INIT(rndis, rndis_alloc_inst, rndis_alloc);
+MODULE_DESCRIPTION("SPRD RNDIS USB function driver");
 MODULE_LICENSE("GPL");
 MODULE_AUTHOR("David Brownell");

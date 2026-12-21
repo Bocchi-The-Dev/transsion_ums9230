@@ -1,5 +1,16 @@
 /* SPDX-License-Identifier: GPL-2.0 */
 
+#ifdef CONFIG_ARM64
+#include <asm/memory.h>
+
+extern u64 kimage_vaddr;
+
+static inline unsigned long unisoc_kaslr_offset(void)
+{
+	return (unsigned long)(kimage_vaddr - KIMAGE_VADDR);
+}
+#endif
+
 #if IS_ENABLED(CONFIG_SPRD_SYSDUMP)
 /**
   * save extend debug information of modules in minidump, such as: cm4, iram...

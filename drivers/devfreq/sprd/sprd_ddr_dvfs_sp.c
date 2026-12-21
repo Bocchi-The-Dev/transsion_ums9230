@@ -7,6 +7,7 @@
 
 #include <linux/io.h>
 #include <linux/module.h>
+#include <linux/of.h>
 #include <linux/of_device.h>
 #include <linux/platform_device.h>
 #include <linux/spinlock.h>
@@ -250,15 +251,13 @@ free_mem:
 	return err;
 }
 
-static int dvfs_remove(struct platform_device *pdev)
+static void dvfs_remove(struct platform_device *pdev)
 {
 	if (g_vote_data != NULL)
 		devm_kfree(&pdev->dev, g_vote_data);
 
 	dvfs_core_hw_callback_clear(&callbacks);
 	dvfs_core_clear(pdev);
-
-	return 0;
 }
 
 static const struct of_device_id dvfs_match[] = {

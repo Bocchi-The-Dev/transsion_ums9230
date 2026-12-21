@@ -915,7 +915,6 @@ int sblock_create_ex(u8 dst, u8 channel, u8 smem,
 				   rxblocknum, rxblocksize,
 				   &sblock);
 	if (!result) {
-		struct sched_param param = {.sched_priority = 88};
 		sblock->thread = kthread_create(sblock_thread, sblock,
 						"sblock-%d-%d", dst, channel);
 		if (IS_ERR(sblock->thread)) {
@@ -948,8 +947,8 @@ int sblock_create_ex(u8 dst, u8 channel, u8 smem,
 				return result;
 			}
 		}
-		/* set the thread as a real time thread, and its priority is 11 */
-		sched_setscheduler(sblock->thread, SCHED_RR, &param);
+		/* set the thread as a real time thread */
+		sched_set_fifo(sblock->thread);
 		wake_up_process(sblock->thread);
 	}
 
@@ -997,8 +996,6 @@ int sblock_pcfg_create(u8 dst, u8 channel, u8 smem,
 				   rx_blk_num, rx_blk_sz,
 				   &sblock);
 	if (!result) {
-		struct sched_param param = {.sched_priority = 88};
-
 		sblock->thread = kthread_create(sblock_thread, sblock,
 						"sblock-%d-%d", dst, channel);
 		if (IS_ERR(sblock->thread)) {
@@ -1025,8 +1022,8 @@ int sblock_pcfg_create(u8 dst, u8 channel, u8 smem,
 		get_task_struct(sblock->thread);
 
 		sblocks[dst][ch_index] = sblock;
-		/* Set the thread as a real time thread, and its priority is 11. */
-		sched_setscheduler(sblock->thread, SCHED_RR, &param);
+		/* Set the thread as a real time thread. */
+		sched_set_fifo(sblock->thread);
 		wake_up_process(sblock->thread);
 	}
 
@@ -1092,7 +1089,6 @@ int sblock_pcfg_open(uint8_t dest, uint8_t channel,
 	struct sblock_mgr *sblock;
 	uint8_t idx;
 	int ret;
-	struct sched_param param = {.sched_priority = 88};
 
 	pr_debug("dst=%d channel=%d\n", dest, channel);
 
@@ -1132,8 +1128,8 @@ int sblock_pcfg_open(uint8_t dest, uint8_t channel,
 
 		sblock->handler = notifier;
 		sblock->data = client;
-		/* set the thread as a real time thread, and its priority is 11 */
-		sched_setscheduler(sblock->thread, SCHED_RR, &param);
+		/* set the thread as a real time thread */
+		sched_set_fifo(sblock->thread);
 		wake_up_process(sblock->thread);
 	}
 
@@ -2211,7 +2207,7 @@ int sblock_init_debug(void)
 		pr_err("Failed to add sblock cdev\n");
 		goto free_devno;
 	}
-	sblock_class = class_create(THIS_MODULE, "sblock");
+	sblock_class = class_create("sblock");
 	if (IS_ERR(sblock_class)) {
 		rval = PTR_ERR(sblock_class);
 		pr_err("Failed to create sblock class\n");

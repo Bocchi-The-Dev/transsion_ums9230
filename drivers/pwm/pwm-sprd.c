@@ -9,6 +9,8 @@
 #include <linux/math64.h>
 #include <linux/mod_devicetable.h>
 #include <linux/module.h>
+#include <linux/of.h>
+#include <linux/of_device.h>
 #include <linux/platform_device.h>
 #include <linux/pwm.h>
 
@@ -17,13 +19,18 @@
 #define SPRD_PWM_DUTY		0x8
 #define SPRD_PWM_ENABLE		0x18
 
-#define SPRD_PWM_MOD_MAX	GENMASK(7, 0)
+#define SPRD_PWM_MOD_MAX	GENMASK(15, 0)
 #define SPRD_PWM_DUTY_MSK	GENMASK(15, 0)
 #define SPRD_PWM_PRESCALE_MSK	GENMASK(7, 0)
 #define SPRD_PWM_ENABLE_BIT	BIT(0)
 
+#define SPRD_PWM_MOD_8BIT	GENMASK(7, 0)
+#define SPRD_PWM_MOD_9BIT	GENMASK(8, 0)
+#define SPRD_PWM_MOD_10BIT	GENMASK(9, 0)
+#define SPRD_PWM_MOD_11BIT	GENMASK(10, 0)
+#define SPRD_PWM_MOD_12BIT	GENMASK(11, 0)
+
 #define SPRD_PWM_CHN_NUM	4
-#define SPRD_PWM_REGS_SHIFT	5
 #define SPRD_PWM_CHN_CLKS_NUM	2
 #define SPRD_PWM_CHN_OUTPUT_CLK	1
 
@@ -32,9 +39,23 @@ struct sprd_pwm_chn {
 	u32 clk_rate;
 };
 
+struct sprd_pwd_data {
+	int reg_shift;
+};
+
 struct sprd_pwm_chip {
 	void __iomem *base;
+	const struct sprd_pwd_data *pdata;
 	struct sprd_pwm_chn chn[SPRD_PWM_CHN_NUM];
+	const char *counter_bit[SPRD_PWM_CHN_NUM];
+};
+
+static const struct sprd_pwd_data sharkl5pro_data = {
+	.reg_shift = 5,
+};
+
+static const struct sprd_pwd_data qogirn6pro_data = {
+	.reg_shift = 14,
 };
 
 static inline struct sprd_pwm_chip* sprd_pwm_from_chip(struct pwm_chip *chip)
@@ -55,7 +76,7 @@ static const char * const sprd_pwm_clks[] = {
 
 static u32 sprd_pwm_read(struct sprd_pwm_chip *spc, u32 hwid, u32 reg)
 {
-	u32 offset = reg + (hwid << SPRD_PWM_REGS_SHIFT);
+	u32 offset = reg + (hwid << spc->pdata->reg_shift);
 
 	return readl_relaxed(spc->base + offset);
 }
@@ -63,9 +84,33 @@ static u32 sprd_pwm_read(struct sprd_pwm_chip *spc, u32 hwid, u32 reg)
 static void sprd_pwm_write(struct sprd_pwm_chip *spc, u32 hwid,
 			   u32 reg, u32 val)
 {
-	u32 offset = reg + (hwid << SPRD_PWM_REGS_SHIFT);
+	u32 offset = reg + (hwid << spc->pdata->reg_shift);
 
 	writel_relaxed(val, spc->base + offset);
+}
+
+static u32 sprd_pwm_count_match(struct sprd_pwm_chip *spc, struct pwm_device *pwm)
+{
+	u32 mod;
+
+	if (spc->counter_bit[pwm->hwpwm] != NULL) {
+		if (!strcmp(spc->counter_bit[pwm->hwpwm], "8bit"))
+			mod = SPRD_PWM_MOD_8BIT;
+		else if (!strcmp(spc->counter_bit[pwm->hwpwm], "9bit"))
+			mod = SPRD_PWM_MOD_9BIT;
+		else if (!strcmp(spc->counter_bit[pwm->hwpwm], "10bit"))
+			mod = SPRD_PWM_MOD_10BIT;
+		else if (!strcmp(spc->counter_bit[pwm->hwpwm], "11bit"))
+			mod = SPRD_PWM_MOD_11BIT;
+		else if (!strcmp(spc->counter_bit[pwm->hwpwm], "12bit"))
+			mod = SPRD_PWM_MOD_12BIT;
+		else
+			mod = SPRD_PWM_MOD_10BIT;
+	} else {
+		mod = SPRD_PWM_MOD_10BIT;
+	}
+
+	return mod;
 }
 
 static int sprd_pwm_get_state(struct pwm_chip *chip, struct pwm_device *pwm,
@@ -104,7 +149,8 @@ static int sprd_pwm_get_state(struct pwm_chip *chip, struct pwm_device *pwm,
 	 */
 	val = sprd_pwm_read(spc, pwm->hwpwm, SPRD_PWM_PRESCALE);
 	prescale = val & SPRD_PWM_PRESCALE_MSK;
-	tmp = (prescale + 1) * NSEC_PER_SEC * SPRD_PWM_MOD_MAX;
+	val = sprd_pwm_count_match(spc, pwm);
+	tmp = (prescale + 1) * NSEC_PER_SEC * val;
 	state->period = DIV_ROUND_CLOSEST_ULL(tmp, chn->clk_rate);
 
 	val = sprd_pwm_read(spc, pwm->hwpwm, SPRD_PWM_DUTY);
@@ -124,7 +170,7 @@ static int sprd_pwm_config(struct sprd_pwm_chip *spc, struct pwm_device *pwm,
 			   int duty_ns, int period_ns)
 {
 	struct sprd_pwm_chn *chn = &spc->chn[pwm->hwpwm];
-	u32 prescale, duty;
+	u32 prescale, duty, mod;
 	u64 tmp;
 
 	/*
@@ -137,11 +183,17 @@ static int sprd_pwm_config(struct sprd_pwm_chip *spc, struct pwm_device *pwm,
 	 * gets the maximal length not bigger than the requested one with the
 	 * given settings (MOD = SPRD_PWM_MOD_MAX and input clock).
 	 */
-	duty = duty_ns * SPRD_PWM_MOD_MAX / period_ns;
+	mod = sprd_pwm_count_match(spc, pwm);
+	tmp = (u64)duty_ns * mod;
+	duty = DIV_ROUND_CLOSEST_ULL(tmp, period_ns);
 
 	tmp = (u64)chn->clk_rate * period_ns;
 	do_div(tmp, NSEC_PER_SEC);
-	prescale = DIV_ROUND_CLOSEST_ULL(tmp, SPRD_PWM_MOD_MAX) - 1;
+	prescale = DIV_ROUND_CLOSEST_ULL(tmp, mod);
+	if (prescale < 1)
+		prescale = 1;
+	prescale--;
+
 	if (prescale > SPRD_PWM_PRESCALE_MSK)
 		prescale = SPRD_PWM_PRESCALE_MSK;
 
@@ -154,7 +206,7 @@ static int sprd_pwm_config(struct sprd_pwm_chip *spc, struct pwm_device *pwm,
 	 * before changing a new configuration to avoid mixed settings.
 	 */
 	sprd_pwm_write(spc, pwm->hwpwm, SPRD_PWM_PRESCALE, prescale);
-	sprd_pwm_write(spc, pwm->hwpwm, SPRD_PWM_MOD, SPRD_PWM_MOD_MAX);
+	sprd_pwm_write(spc, pwm->hwpwm, SPRD_PWM_MOD, mod);
 	sprd_pwm_write(spc, pwm->hwpwm, SPRD_PWM_DUTY, duty);
 
 	return 0;
@@ -245,12 +297,32 @@ static int sprd_pwm_clk_init(struct device *dev,
 	return i;
 }
 
+static int sprd_pwm_get_counter(struct device *dev, struct sprd_pwm_chip *spc)
+{
+	int ret;
+
+	ret = of_property_read_string_array(dev->of_node,
+					    "counter-bits", spc->counter_bit,
+					    SPRD_PWM_CHN_NUM);
+	if (ret < 0)
+		return ret;
+
+	return 0;
+}
+
 static int sprd_pwm_probe(struct platform_device *pdev)
 {
 	struct pwm_chip *chip;
 	struct sprd_pwm_chip *spc;
 	struct sprd_pwm_chn chn[SPRD_PWM_CHN_NUM];
+	const void *priv_data;
 	int ret, npwm;
+
+	priv_data = of_device_get_match_data(&pdev->dev);
+	if (!priv_data) {
+		dev_err(&pdev->dev, "get regs shift failed!\n");
+		return -EINVAL;
+	}
 
 	npwm = sprd_pwm_clk_init(&pdev->dev, chn);
 	if (npwm < 0)
@@ -260,12 +332,17 @@ static int sprd_pwm_probe(struct platform_device *pdev)
 	if (IS_ERR(chip))
 		return PTR_ERR(chip);
 	spc = sprd_pwm_from_chip(chip);
+	spc->pdata = priv_data;
 
 	spc->base = devm_platform_ioremap_resource(pdev, 0);
 	if (IS_ERR(spc->base))
 		return PTR_ERR(spc->base);
 
 	memcpy(spc->chn, chn, sizeof(chn));
+
+	ret = sprd_pwm_get_counter(&pdev->dev, spc);
+	if (ret)
+		dev_err(&pdev->dev, "get pwm counter bits from dt failed!\n");
 
 	chip->ops = &sprd_pwm_ops;
 
@@ -277,7 +354,8 @@ static int sprd_pwm_probe(struct platform_device *pdev)
 }
 
 static const struct of_device_id sprd_pwm_of_match[] = {
-	{ .compatible = "sprd,ums512-pwm", },
+	{ .compatible = "sprd,ums512-pwm", .data = &sharkl5pro_data },
+	{ .compatible = "sprd,ums9620-pwm", .data = &qogirn6pro_data },
 	{ },
 };
 MODULE_DEVICE_TABLE(of, sprd_pwm_of_match);

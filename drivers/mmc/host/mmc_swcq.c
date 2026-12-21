@@ -781,13 +781,40 @@ static void swcq_mmc_cqe_check_busy(struct mmc_queue *mq)
 		mq->cqe_busy &= ~MMC_CQE_DCMD_BUSY;
 }
 
+static enum mmc_issue_type swcq_mmc_issue_type(struct mmc_queue *mq,
+					       struct request *req)
+{
+	struct mmc_host *host = mq->card->host;
+
+	if (host->cqe_enabled && !host->hsq_enabled) {
+		switch (req_op(req)) {
+		case REQ_OP_DRV_IN:
+		case REQ_OP_DRV_OUT:
+		case REQ_OP_DISCARD:
+		case REQ_OP_SECURE_ERASE:
+		case REQ_OP_WRITE_ZEROES:
+			return MMC_ISSUE_SYNC;
+		case REQ_OP_FLUSH:
+			return (host->caps2 & MMC_CAP2_CQE_DCMD) ?
+				MMC_ISSUE_DCMD : MMC_ISSUE_SYNC;
+		default:
+			return MMC_ISSUE_ASYNC;
+		}
+	}
+
+	if (req_op(req) == REQ_OP_READ || req_op(req) == REQ_OP_WRITE)
+		return MMC_ISSUE_ASYNC;
+
+	return MMC_ISSUE_SYNC;
+}
+
 static void swcq_mmc_blk_cqe_complete_rq(struct mmc_queue *mq, struct request *req)
 {
 	struct mmc_queue_req *mqrq = req_to_mmc_queue_req(req);
 	struct mmc_request *mrq = &mqrq->brq.mrq;
 	struct request_queue *q = req->q;
 	struct mmc_host *host = mq->card->host;
-	enum mmc_issue_type issue_type = mmc_issue_type(mq, req);
+	enum mmc_issue_type issue_type = swcq_mmc_issue_type(mq, req);
 	unsigned long flags;
 	bool put_card;
 	int err;
@@ -1143,7 +1170,7 @@ again:
 reset:
 	if (swcq->timer_running) {
 		swcq->timer_running = false;
-		del_timer(&swcq->check_timer);
+		timer_delete(&swcq->check_timer);
 	}
 
 	swcq_dump_host_regs(mmc);
@@ -1221,7 +1248,7 @@ static void mmc_swcq_post_request(struct mmc_swcq *swcq)
 	else {
 		if (swcq->timer_running) {
 			swcq->timer_running = false;
-			del_timer(&swcq->check_timer);
+			timer_delete(&swcq->check_timer);
 		}
 	}
 }
@@ -1622,7 +1649,7 @@ reset_card:
 			if (atomic_read(&swcq->qcnt) == 0 && swcq->timer_running &&
 				atomic_read(&swcq->sequential_cnt) == 0) {
 				swcq->timer_running = false;
-				del_timer(&swcq->check_timer);
+				timer_delete(&swcq->check_timer);
 			}
 			if (atomic_read(&swcq->qcnt) > 0)
 				SCHED_PUMP_WORK(&swcq->delayed_pump_work, 0);
@@ -2059,7 +2086,7 @@ static void check_cmdq_timer(struct timer_list *t)
 	int random_cnt, pre_qcnt, pre_cmdqcnt, pre_mode;
 	static u64 pre_checksum, cur_checksum;
 
-	swcq = from_timer(swcq, t, check_timer);
+	swcq = timer_container_of(swcq, t, check_timer);
 	mmc = swcq->mmc;
 
 	random_cnt = 0;
@@ -2510,7 +2537,7 @@ void mmc_swcq_suspend(struct mmc_host *mmc)
 
 	if (swcq->timer_running) {
 		swcq->timer_running = false;
-		del_timer(&swcq->check_timer);
+		timer_delete(&swcq->check_timer);
 	}
 	mmc_swcq_disable(mmc);
 }

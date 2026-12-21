@@ -1410,7 +1410,6 @@ int sprd_gether_register_netdev(struct net_device *net)
 {
 	struct eth_dev *dev;
 	struct usb_gadget *g;
-	struct sockaddr sa;
 	int status;
 
 	if (!net->dev.parent)
@@ -1425,12 +1424,15 @@ int sprd_gether_register_netdev(struct net_device *net)
 	}
 	wake_up_process(dev->rx_thread);
 
+	eth_hw_addr_set(net, dev->dev_mac);
+
 	status = register_netdev(net);
 	if (status < 0) {
 		dev_dbg(&g->dev, "register_netdev failed, %d\n", status);
 		return status;
 	} else {
 		INFO(dev, "HOST MAC %pM\n", dev->host_mac);
+		INFO(dev, "MAC %pM\n", dev->dev_mac);
 
 		/* two kinds of host-initiated state changes:
 		 *  - iff DATA transfer is active, carrier is "on"
@@ -1438,16 +1440,6 @@ int sprd_gether_register_netdev(struct net_device *net)
 		 */
 		netif_carrier_off(net);
 	}
-
-	sa.sa_family = net->type;
-	memcpy(sa.sa_data, dev->dev_mac, ETH_ALEN);
-	rtnl_lock();
-	status = dev_set_mac_address(net, &sa, NULL);
-	rtnl_unlock();
-	if (status)
-		pr_warn("cannot set self ethernet address: %d\n", status);
-	else
-		INFO(dev, "MAC %pM\n", dev->dev_mac);
 
 	return status;
 }
@@ -1872,7 +1864,7 @@ static ssize_t uether_stat_reset(struct file *file,
 	return count;
 }
 
-const struct file_operations uether_stats_ops = {
+static const struct file_operations uether_stats_ops = {
 	.open = uether_open,
 	.read = seq_read,
 	.write = uether_stat_reset,
@@ -1921,5 +1913,6 @@ static void __exit gether_exit(void)
 	destroy_workqueue(uether_tx_wq);
 }
 module_exit(gether_exit);
+MODULE_DESCRIPTION("SPRD USB Gadget Ethernet library");
 MODULE_LICENSE("GPL");
 MODULE_AUTHOR("David Brownell");

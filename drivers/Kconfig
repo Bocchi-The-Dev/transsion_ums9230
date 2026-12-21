@@ -251,4 +251,8 @@ source "drivers/hte/Kconfig"
 
 source "drivers/cdx/Kconfig"
 
+source "drivers/unisoc_platform/Kconfig"
+
+source "drivers/trusty/Kconfig"
+
 endmenu

@@ -61,18 +61,24 @@ static bool is_flags_valid(int flags)
  * @feature_flag:   the feature flags, can refer to the is_flags_valid
  *                  function checked flags definition.
  */
+/*
+ * In Linux 6.18 GKI, task_struct->android_vendor_data1 is ANDROID_VENDOR_DATA_ARRAY(1, 6)
+ * (48 bytes), which is smaller than struct uni_task_struct (unibinder_feature_flags would
+ * sit at offset 48, out of bounds). Store our 32-bit feature flags safely in slot [5].
+ */
+#define UNIBINDER_TASK_FLAGS(task) (*(int *)&(task)->android_vendor_data1[5])
+
 static bool is_enabled_feature(struct task_struct *task, int feature_flag)
 {
-	struct uni_task_struct *uni_task;
 	int ret = false;
 
 	if (!task)
 		return ret;
 
-	uni_task = (struct uni_task_struct *) task->android_vendor_data1;
+	BUILD_BUG_ON(ARRAY_SIZE(task->android_vendor_data1) <= 5);
 
 	spin_lock(&unibinder_feature_lock);
-	if (uni_task->unibinder_feature_flags & feature_flag)
+	if (UNIBINDER_TASK_FLAGS(task) & feature_flag)
 		ret = true;
 	spin_unlock(&unibinder_feature_lock);
 
@@ -81,26 +87,25 @@ static bool is_enabled_feature(struct task_struct *task, int feature_flag)
 
 /* Need to be guared by unibinder_feature_lock */
 static void
-adjust_feature_flags_locked(struct uni_task_struct *uni_task, int request_flags, int set)
+adjust_feature_flags_locked(struct task_struct *task, int request_flags, int set)
 {
-	if (!uni_task)
+	if (!task)
 		return;
 
 	if (request_flags & UBFF_SCHED_SKIP_RESTORE) {
 		if (!set) {
-			uni_task->unibinder_feature_flags |= UBFF_SCHED_SKIP_RESTORE_RESET;
+			UNIBINDER_TASK_FLAGS(task) |= UBFF_SCHED_SKIP_RESTORE_RESET;
 			return;
 		}
 
-		if (set && (uni_task->unibinder_feature_flags & UBFF_SCHED_SKIP_RESTORE_RESET))
-			uni_task->unibinder_feature_flags &= ~UBFF_SCHED_SKIP_RESTORE_RESET;
+		if (set && (UNIBINDER_TASK_FLAGS(task) & UBFF_SCHED_SKIP_RESTORE_RESET))
+			UNIBINDER_TASK_FLAGS(task) &= ~UBFF_SCHED_SKIP_RESTORE_RESET;
 	}
 }
 
 void set_thread_flags(int pid, int flags, int set)
 {
 	struct task_struct *task;
-	struct uni_task_struct *uni_task;
 	int updated_flags;
 
 	if (!is_flags_valid(flags)) {
@@ -114,24 +119,22 @@ void set_thread_flags(int pid, int flags, int set)
 	if (!task)
 		return;
 
-	uni_task = (struct uni_task_struct *)task->android_vendor_data1;
-
 	spin_lock(&unibinder_feature_lock);
-	if ((set && (uni_task->unibinder_feature_flags & flags)) ||
-		(!set && !(uni_task->unibinder_feature_flags & flags))) {
+	if ((set && (UNIBINDER_TASK_FLAGS(task) & flags)) ||
+		(!set && !(UNIBINDER_TASK_FLAGS(task) & flags))) {
 		spin_unlock(&unibinder_feature_lock);
 		put_task_struct(task);
 		return;
 	}
 
 	if (set)
-		uni_task->unibinder_feature_flags |= flags;
+		UNIBINDER_TASK_FLAGS(task) |= flags;
 	else
-		uni_task->unibinder_feature_flags &= ~flags;
+		UNIBINDER_TASK_FLAGS(task) &= ~flags;
 
-	adjust_feature_flags_locked(uni_task, flags, set);
+	adjust_feature_flags_locked(task, flags, set);
 
-	updated_flags = uni_task->unibinder_feature_flags;
+	updated_flags = UNIBINDER_TASK_FLAGS(task);
 	spin_unlock(&unibinder_feature_lock);
 
 	trace_unibinder_set_feature(task->tgid, pid, updated_flags);
@@ -161,8 +164,7 @@ static bool unibinder_has_work(struct binder_thread *thread,
  * If the binder thread enabled the skip restore feature, we will
  * skip the priority restore flow for it
  */
-static void unibinder_restore_priority(void *data, struct binder_transaction *in_reply_to,
-					struct task_struct *task)
+static void unibinder_restore_priority(void *data, struct binder_transaction *in_reply_to)
 {
 	struct binder_thread *to_thread;
 
@@ -196,8 +198,6 @@ static void unibinder_restore_priority(void *data, struct binder_transaction *in
 		} else
 			spin_unlock(&to_thread->prio_lock);
 	} else if (is_enabled_feature(to_thread->task, UBFF_SCHED_SKIP_RESTORE_RESET)) {
-		struct uni_task_struct *uni_task;
-
 		spin_lock(&to_thread->prio_lock);
 		// AOSP BINDER_PRIO_ABORT is designed for nested transaction, current use case
 		// is not the nested transaction.Now this restore is safe.
@@ -206,9 +206,8 @@ static void unibinder_restore_priority(void *data, struct binder_transaction *in
 			to_thread->prio_state = BINDER_PRIO_SET;
 		spin_unlock(&to_thread->prio_lock);
 
-		uni_task = (struct uni_task_struct *) to_thread->task->android_vendor_data1;
 		spin_lock(&unibinder_feature_lock);
-		uni_task->unibinder_feature_flags &= ~UBFF_SCHED_SKIP_RESTORE_RESET;
+		UNIBINDER_TASK_FLAGS(to_thread->task) &= ~UBFF_SCHED_SKIP_RESTORE_RESET;
 		spin_unlock(&unibinder_feature_lock);
 
 		unibinder_debug(UNIBINDER_DEBUG_THREAD_PRIORITY,

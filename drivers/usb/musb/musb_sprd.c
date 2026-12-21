@@ -918,7 +918,7 @@ static int musb_sprd_id_notifier(struct notifier_block *nb,
 		spin_unlock_irqrestore(&glue->lock, flags);
 	} else {
 		spin_unlock_irqrestore(&glue->lock, flags);
-		del_timer_sync(&glue->relax_wakelock_timer);
+		timer_delete_sync(&glue->relax_wakelock_timer);
 		mod_timer(&glue->relax_wakelock_timer, jiffies + RELAX_WAKE_LOCK_DELAY);
 	}
 
@@ -961,7 +961,7 @@ static int musb_sprd_audio_notifier(struct notifier_block *nb,
 		spin_unlock_irqrestore(&glue->lock, flags);
 	} else {
 		spin_unlock_irqrestore(&glue->lock, flags);
-		del_timer_sync(&glue->relax_wakelock_timer);
+		timer_delete_sync(&glue->relax_wakelock_timer);
 		mod_timer(&glue->relax_wakelock_timer, jiffies + RELAX_WAKE_LOCK_DELAY);
 	}
 
@@ -1294,7 +1294,7 @@ static int musb_sprd_usb_notify_init(struct platform_device *pdev, void *data)
 {
 	int ret = 0;
 
-	usb_notify_class = class_create(THIS_MODULE, "usb_notify");
+	usb_notify_class = class_create("usb_notify");
 	if (IS_ERR_OR_NULL(usb_notify_class)) {
 		dev_err(&pdev->dev, "usb_notify class create err.\n");
 		ret = PTR_ERR(usb_notify_class);
@@ -2422,10 +2422,8 @@ static int musb_sprd_probe(struct platform_device *pdev)
 		goto err_extcon_vbus;
 	}
 
-	glue->wake_lock = wakeup_source_create("musb-sprd");
-	wakeup_source_add(glue->wake_lock);
-	glue->pd_wake_lock = wakeup_source_create("musb-sprd-pd");
-	wakeup_source_add(glue->pd_wake_lock);
+	glue->wake_lock = wakeup_source_register(glue->dev, "musb-sprd");
+	glue->pd_wake_lock = wakeup_source_register(glue->dev, "musb-sprd-pd");
 	glue->use_pdhub_c2c = of_property_read_bool(node, "use_pdhub_c2c");
 
 	timer_setup(&glue->relax_wakelock_timer, sprd_relax_wakelock_timer, 0);
@@ -2465,7 +2463,7 @@ err_core_clk:
 	return ret;
 }
 
-static int musb_sprd_remove(struct platform_device *pdev)
+static void musb_sprd_remove(struct platform_device *pdev)
 {
 	struct sprd_glue *glue = platform_get_drvdata(pdev);
 	struct musb *musb = glue->musb;
@@ -2488,9 +2486,11 @@ static int musb_sprd_remove(struct platform_device *pdev)
 	usb_role_switch_unregister(glue->role_sw);
 	platform_device_unregister(glue->musb_pdev);
 
+	wakeup_source_unregister(glue->wake_lock);
+	wakeup_source_unregister(glue->pd_wake_lock);
+
 	destroy_workqueue(glue->musb_wq);
 	destroy_workqueue(glue->sm_usb_wq);
-	return 0;
 }
 
 static void musb_sprd_release_all_request(struct musb *musb)

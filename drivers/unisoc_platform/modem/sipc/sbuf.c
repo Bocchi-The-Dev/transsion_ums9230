@@ -669,7 +669,6 @@ int sbuf_create_ex(u8 dst, u8 channel, u16 smem,
 	u8 ch_index;
 	int ret;
 	struct smsg_ipc *sipc = NULL;
-	struct sched_param param = {.sched_priority = 89};
 
 	sipc = smsg_ipcs[dst];
 	ch_index = sipc_channel2index(channel);
@@ -723,8 +722,8 @@ int sbuf_create_ex(u8 dst, u8 channel, u16 smem,
 
 	sbufs[dst][ch_index] = sbuf;
 
-	/* set the thread as a real time thread, and its priority is 10 */
-	sched_setscheduler(sbuf->thread, SCHED_FIFO, &param);
+	/* set the thread as a real time thread */
+	sched_set_fifo(sbuf->thread);
 	wake_up_process(sbuf->thread);
 
 	return 0;
@@ -1729,7 +1728,7 @@ int sbuf_init_debug(void)
 		pr_err("Failed to add sbuf cdev\n");
 		goto free_devno;
 	}
-	sbuf_class = class_create(THIS_MODULE, "sbuf");
+	sbuf_class = class_create("sbuf");
 	if (IS_ERR(sbuf_class)) {
 		rval = PTR_ERR(sbuf_class);
 		pr_err("Failed to create sbuf class\n");

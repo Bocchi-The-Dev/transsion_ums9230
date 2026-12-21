@@ -179,7 +179,7 @@ static void sprd_mpm_print_awake(struct sprd_mpm_data *mpm)
 
 static void sprd_mpm_stop_print_timer(struct sprd_mpm_data *mpm)
 {
-	del_timer(&mpm->print_timer);
+	timer_delete(&mpm->print_timer);
 }
 
 static void sprd_mpm_start_print_timer(struct sprd_mpm_data *mpm)
@@ -380,7 +380,7 @@ static void sprd_pms_cancel_timer(struct sprd_pms *pms)
 	if (pms->expires) {
 		print = true;
 		pms->expires = 0;
-		del_timer(&pms->wake_timer);
+		timer_delete(&pms->wake_timer);
 	}
 	spin_unlock_irqrestore(&pms->expires_lock, flags);
 
@@ -399,7 +399,7 @@ static void sprd_mpm_cancel_timer(struct sprd_mpm_data *mpm)
 		pr_debug("%s del timer.\n", mpm->name);
 
 		mpm->expires = 0;
-		del_timer(&mpm->timer);
+		timer_delete(&mpm->timer);
 	}
 }
 
@@ -743,8 +743,7 @@ int sprd_mpm_create(unsigned int dst, const char *name,
 	spin_lock_init(&mpm->mpm_lock);
 	INIT_LIST_HEAD(&mpm->pms_list);
 
-	mpm->ws = wakeup_source_create(mpm->name);
-	wakeup_source_add(mpm->ws);
+	mpm->ws = wakeup_source_register(NULL, mpm->name);
 	timer_setup(&mpm->timer,
 		    sprd_mpm_deactive_timer_fn,
 		    0);

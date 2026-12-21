@@ -491,7 +491,7 @@ err_parse_dt_failed:
 	return ret;
 }
 
-static int tshm_device_remove(struct platform_device *pdev)
+static void tshm_device_remove(struct platform_device *pdev)
 {
 	struct tshm_device *shmdev = platform_get_drvdata(pdev);
 
@@ -505,8 +505,6 @@ static int tshm_device_remove(struct platform_device *pdev)
 	misc_deregister(&shmdev->dev);
 
 	kfree(shmdev);
-
-	return 0;
 }
 
 static const struct of_device_id tshm_device_ids[] = {
@@ -540,4 +538,4 @@ module_exit(tshm_exit);
 
 MODULE_DESCRIPTION("SPRD TSHM driver");
 MODULE_LICENSE("GPL");
-MODULE_IMPORT_NS(DMA_BUF);
+MODULE_IMPORT_NS("DMA_BUF");

@@ -814,7 +814,7 @@ int sprd_battery_get_battery_info(struct power_supply *psy,
 				  int dynamic_aging_bat_id)
 #endif
 {
-	struct device_node *battery_np;
+	struct device_node *battery_np, *psy_np;
 	const char *value;
 #ifndef OPLUS_FEATURE_CHG_BASIC
 	char *propname;
@@ -875,7 +875,11 @@ int sprd_battery_get_battery_info(struct power_supply *psy,
 	}
 #endif
 
-	if (!psy->of_node) {
+	psy_np = dev_of_node(&psy->dev);
+	if (!psy_np && psy->dev.parent)
+		psy_np = dev_of_node(psy->dev.parent);
+
+	if (!psy_np) {
 		dev_warn(&psy->dev, "%s currently only supports devicetree\n", __func__);
 		return -ENXIO;
 	}
@@ -887,7 +891,7 @@ int sprd_battery_get_battery_info(struct power_supply *psy,
 		battery_id = 0;
 	}
 
-        battery_np = of_parse_phandle(psy->of_node, "monitored-battery", battery_id);
+	battery_np = of_parse_phandle(psy_np, "monitored-battery", battery_id);
 	if (!battery_np) {
 		dev_warn(&psy->dev, "Fail to get monitored-battery-id-%d\n", battery_id);
 		return -ENODEV;
@@ -906,14 +910,14 @@ int sprd_battery_get_battery_info(struct power_supply *psy,
 
 	battery_np = NULL;
 	if (propname) {
-		battery_np = of_parse_phandle(psy->of_node, propname, aging_bat_id);
+		battery_np = of_parse_phandle(psy_np, propname, aging_bat_id);
 		kfree(propname);
 	}
 	/* Fallback for stock 5.4 DTBOs (e.g. FreeYond M5A) using "monitored-battery" */
 	if (!battery_np && battery_id >= 0)
-		battery_np = of_parse_phandle(psy->of_node, "monitored-battery", battery_id);
+		battery_np = of_parse_phandle(psy_np, "monitored-battery", battery_id);
 	if (!battery_np && battery_id != 0)
-		battery_np = of_parse_phandle(psy->of_node, "monitored-battery", 0);
+		battery_np = of_parse_phandle(psy_np, "monitored-battery", 0);
 	if (!battery_np) {
 		dev_warn(&psy->dev, "Fail to get monitored-battery-%d, aging-bat-id-%d\n",
 			 battery_id, aging_bat_id);
@@ -1158,4 +1162,5 @@ void sprd_battery_find_resistance_table(struct power_supply *psy,
 }
 EXPORT_SYMBOL_GPL(sprd_battery_find_resistance_table);
 
+MODULE_DESCRIPTION("Unisoc battery information driver");
 MODULE_LICENSE("GPL v2");

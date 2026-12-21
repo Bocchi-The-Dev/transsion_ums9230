@@ -30,6 +30,7 @@
 #include <linux/module.h>
 #include <linux/mutex.h>
 #include <linux/of.h>
+#include <linux/platform_device.h>
 #include <linux/proc_fs.h>
 #include <linux/reboot.h>
 #include <linux/rtc.h>
@@ -39,6 +40,7 @@
 #include <linux/sysrq.h>
 #include <linux/time.h>
 #include <linux/uaccess.h>
+#include <linux/utsname.h>
 #include <linux/vmalloc.h>
 #include <linux/regmap.h>
 #include <linux/panic_notifier.h>
@@ -62,6 +64,7 @@
 #include <linux/of.h>
 #include <linux/of_address.h>
 #include <linux/of_device.h>
+#include <linux/of_platform.h>
 #endif
 
 #include <asm/sections.h>
@@ -73,8 +76,6 @@
 #include <trace/hooks/debug.h>
 #include <trace/hooks/bug.h>
 
-/* debug symbols */
-#include <linux/android_debug_symbols.h>
 void *unisoc_linux_banner;
 
 #define CORE_STR	"CORE"
@@ -523,24 +524,21 @@ int minidump_change_extend_information(const char *name, unsigned long paddr_sta
 EXPORT_SYMBOL(minidump_change_extend_information);
 void handle_android_debug_symbol(void)
 {
+#ifndef MODULE
 	void *addr_start;
 	void *addr_end;
 	void *addr_start_percpu;
 	void *addr_end_percpu;
 
 	/* data-bss */
-	addr_start = android_debug_symbol(ADS_SDATA);
-	addr_end = android_debug_symbol(ADS_BSS_END);
-	if (addr_start == NULL || addr_end == NULL)
-		return;
+	addr_start = _sdata;
+	addr_end = __bss_stop;
 	minidump_save_extend_information("data-bss", unisoc_virt_to_phys(addr_start),
 			unisoc_virt_to_phys(addr_end));
 
 	/* per_cpu */
-	addr_start = android_debug_symbol(ADS_PER_CPU_START);
-	addr_end = android_debug_symbol(ADS_PER_CPU_END);
-	if (addr_start == NULL || addr_end == NULL)
-		return;
+	addr_start = __per_cpu_start;
+	addr_end = __per_cpu_end;
 	addr_start_percpu = addr_start + __per_cpu_offset[0];
 	addr_end_percpu = addr_start_percpu +
 		(__per_cpu_offset[1] - __per_cpu_offset[0]) * CPU_NUM_MAX;
@@ -549,8 +547,16 @@ void handle_android_debug_symbol(void)
 	sprd_sysdump_info->sprd_coreregs_info.pcpu_start_paddr = unisoc_virt_to_phys(addr_start_percpu);
 
 	/* linux banner */
-	unisoc_linux_banner = android_debug_symbol(ADS_LINUX_BANNER);
-
+	unisoc_linux_banner = (void *)linux_banner;
+#else
+	/*
+	 * android_debug_symbol() was removed in Android 17 / Linux 6.18.
+	 * _sdata, __bss_stop, __per_cpu_start/end, and linux_banner are not
+	 * exported to loadable modules in GKI 6.18; skip optional raw section
+	 * minidump entries and fall back to init_utsname() for kernel version.
+	 */
+	unisoc_linux_banner = NULL;
+#endif
 }
 static char *storenote(struct memelfnote *men, char *bufp)
 {
@@ -689,7 +695,7 @@ static int sysdump_info_init(void)
 	if (sysdump_reflag) {
 		/*get kaslr info for arm64*/
 #ifdef CONFIG_ARM64
-		sprd_sysdump_info->sprd_kaslrinfo.kaslr_offset = kaslr_offset();
+		sprd_sysdump_info->sprd_kaslrinfo.kaslr_offset = unisoc_kaslr_offset();
 		sprd_sysdump_info->sprd_kaslrinfo.kimage_voffset = kimage_voffset;
 		sprd_sysdump_info->sprd_kaslrinfo.phys_offset = PHYS_OFFSET;
 		sprd_sysdump_info->sprd_kaslrinfo.vabits_val = (uint64_t)VA_BITS;
@@ -990,7 +996,7 @@ static ssize_t sprd_sysdump_write(struct file *file, const char __user *buf,
 }
 
 
-static struct ctl_table sysdump_sysctl_table[] = {
+static const struct ctl_table sysdump_sysctl_table[] = {
 	{
 	 .procname = "sysdump_enable",
 	 .data = &sysdump_conf.enable,
@@ -1026,16 +1032,6 @@ static struct ctl_table sysdump_sysctl_table[] = {
 	 .mode = 0644,
 	 .proc_handler = proc_dostring,
 	 },
-	{}
-};
-
-static struct ctl_table sysdump_sysctl_root[] = {
-	{
-	 .procname = "kernel",
-	 .mode = 0555,
-	 .child = sysdump_sysctl_table,
-	 },
-	{}
 };
 
 static struct ctl_table_header *sysdump_sysctl_hdr;
@@ -1576,9 +1572,13 @@ static int prepare_exception_info(struct pt_regs *regs,
 	/*	exception_kernel_version	*/
 
 	if (unisoc_linux_banner != NULL)
-		memcpy(sprd_minidump_info->exception_info.exception_kernel_version,
+		strscpy(sprd_minidump_info->exception_info.exception_kernel_version,
 			unisoc_linux_banner,
-			strlen(unisoc_linux_banner));
+			EXCEPTION_INFO_SIZE_MID);
+	else
+		snprintf(sprd_minidump_info->exception_info.exception_kernel_version,
+			EXCEPTION_INFO_SIZE_MID, "Linux version %s %s",
+			init_utsname()->release, init_utsname()->version);
 
 	if (sprd_virt_addr_valid(reason))
 		memcpy(sprd_minidump_info->exception_info.exception_panic_reason,
@@ -1637,8 +1637,10 @@ static void update_vmcoreinfo_data(void)
 {
 	if (!sprd_minidump_info || (sysdump_reflag == 0))
 		return;
+#ifndef MODULE
 	vmcoreinfo_append_str("SYMBOL(%s)=0x%lx\n", "data-bss",
-				unisoc_virt_to_phys(android_debug_symbol(ADS_SDATA)));
+				unisoc_virt_to_phys(_sdata));
+#endif
 	vmcoreinfo_append_str("SYMBOL(%s)=%d\n", "processor_id",
 			smp_processor_id());
 	vmcoreinfo_append_str("SYMBOL(%s)=%d\n", "per_cpu_offset",
@@ -1785,7 +1787,7 @@ static int sysdump_sysctl_init(void)
 {
 	struct proc_dir_entry *sysdump_proc;
 	sysdump_sysctl_hdr =
-	    register_sysctl_table((struct ctl_table *)sysdump_sysctl_root);
+	    register_sysctl("kernel", sysdump_sysctl_table);
 	if (!sysdump_sysctl_hdr)
 		pr_err("sysctl_table register failed\n");
 #if IS_MODULE(CONFIG_SPRD_SYSDUMP)
@@ -1840,7 +1842,6 @@ module_init(sysdump_sysctl_init);
 //module_exit(sysdump_sysctl_exit);
 #endif
 
-MODULE_IMPORT_NS(MINIDUMP);
 /*MODULE_AUTHOR("Jianjun.He <jianjun.he@spreadtrum.com>");*/
 /*MODULE_AUTHOR("Xianzhen.wang <xianzhen.wang@unisoc.com>");*/
 

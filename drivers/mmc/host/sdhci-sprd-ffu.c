@@ -550,7 +550,6 @@ static const struct file_operations ffu_fileops = {
 	.release = mmc_ffu_chrdev_release,
 	.open = mmc_ffu_chrdev_open,
 	.owner = THIS_MODULE,
-	.llseek = no_llseek,
 	.unlocked_ioctl = mmc_ffu_ioctl,
 };
 

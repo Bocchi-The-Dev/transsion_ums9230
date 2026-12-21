@@ -60,12 +60,11 @@ static int sprd_iq_thread(void *data)
 {
 	struct sprd_iq_mgr *t_iq = (struct sprd_iq_mgr *)data;
 	struct iq_header_info *p_iq = t_iq->header_info;
-	struct sched_param param = {.sched_priority = 80};
 
 	if (p_iq->head_1 == NULL || p_iq->head_2 == NULL)
 		return -EPERM;
 
-	sched_setscheduler(current, SCHED_RR, &param);
+	sched_set_fifo(current);
 
 	while (!kthread_should_stop()) {
 		if (iq.ch == PLAY_BACK_MODE) {
@@ -473,7 +472,7 @@ err0:
 	return ret;
 }
 
-static int sprd_iq_remove(struct platform_device *pdev)
+static void sprd_iq_remove(struct platform_device *pdev)
 {
 	if (iq.vbase == NULL)
 		shmem_ram_unmap(SIPC_ID_LTE, iq.vbase);
@@ -481,7 +480,6 @@ static int sprd_iq_remove(struct platform_device *pdev)
 	kfree(iq.header_info);
 
 	misc_deregister(&iq_mem_dev);
-	return 0;
 }
 
 static const struct of_device_id sprd_iq_ids[] = {

@@ -803,7 +803,7 @@ static DEVICE_ATTR_RO(vser_statistics);
 
 static void vser_log_print_timer_func(struct timer_list *timer)
 {
-	struct vser_dev *dev = from_timer(dev, timer, log_print_timer);
+	struct vser_dev *dev = timer_container_of(dev, timer, log_print_timer);
 
 	pr_info("u32 dl_rx_packet_count= %u; u64 dl_rx_bytes= %llu; "
 	"u32 dl_sent_packet_count= %u; u64 dl_sent_bytes= %llu; u32 dl_sent_failed_packet_count= %u; "
@@ -987,7 +987,7 @@ static void vser_function_unbind(struct usb_configuration *c,
 	dev->min_time_per_xfer = 0;
 	dev->max_cb_time_per_xfer = 0;
 
-	del_timer(&dev->log_print_timer);
+	timer_delete(&dev->log_print_timer);
 #endif
 
 	dev->wr_error = 1;
@@ -1153,7 +1153,7 @@ static struct configfs_item_operations vser_item_ops = {
 	.release        = vser_attr_release,
 };
 
-static struct config_item_type vser_func_type = {
+static const struct config_item_type vser_func_type = {
 	.ct_item_ops    = &vser_item_ops,
 	.ct_owner       = THIS_MODULE,
 };

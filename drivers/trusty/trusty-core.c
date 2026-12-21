@@ -103,7 +103,7 @@ static ulong smc(ulong r0, ulong r1, ulong r2, ulong r3, ulong fastcall)
 
 #ifdef SMC_RESCHEDULE
 	if (fastcall) {
-		get_online_cpus();
+		cpus_read_lock();
 		if (!cpu_online(0) && !cpu_online(1))
 			ret = SM_ERR_BUSY;
 		else {
@@ -117,7 +117,7 @@ static ulong smc(ulong r0, ulong r1, ulong r2, ulong r3, ulong fastcall)
 				ret = work_on_cpu(cpu, __smc, (void *)&param);
 			}
 		}
-		put_online_cpus();
+		cpus_read_unlock();
 		return ret;
 	} else
 		return __smc((void *)&param);
@@ -260,7 +260,7 @@ static ulong trusty_std_call_helper(struct device *dev, ulong smcnr,
 	param.r3 = a2;
 
 #ifdef SMC_RESCHEDULE
-	get_online_cpus();
+	cpus_read_lock();
 	if (!cpu_online(0) && !cpu_online(1))
 		ret = SM_ERR_BUSY;
 	else {
@@ -278,7 +278,7 @@ static ulong trusty_std_call_helper(struct device *dev, ulong smcnr,
 					(void *)&param);
 		}
 	}
-	put_online_cpus();
+	cpus_read_unlock();
 	return ret;
 #else
 	return trusty_std_call_helper_reschedule((void *)&param);
@@ -671,7 +671,7 @@ err_allocate_state:
 	return ret;
 }
 
-static int trusty_remove(struct platform_device *pdev)
+static void trusty_remove(struct platform_device *pdev)
 {
 	unsigned int cpu;
 	struct trusty_state *s = platform_get_drvdata(pdev);
@@ -692,7 +692,6 @@ static int trusty_remove(struct platform_device *pdev)
 		kfree(s->version_str);
 	}
 	kfree(s);
-	return 0;
 }
 
 static const struct of_device_id trusty_of_match[] = {

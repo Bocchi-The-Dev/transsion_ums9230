@@ -9,6 +9,7 @@
 #include <linux/module.h>
 #include <linux/mfd/core.h>
 #include <linux/mfd/sc27xx-pmic.h>
+#include <linux/of.h>
 #include <linux/of_device.h>
 #include <linux/of_platform.h>
 #include <linux/pm_wakeirq.h>
@@ -386,11 +387,10 @@ static int sprd_pmic_probe(struct spi_device *spi)
 		ddata->irq_chip.name = dev_name(&spi->dev);
 		ddata->irq_chip.status_base =
 			pdata->irq_base + SPRD_PMIC_INT_MASK_STATUS;
-		ddata->irq_chip.mask_base = pdata->irq_base + SPRD_PMIC_INT_EN;
+		ddata->irq_chip.unmask_base = pdata->irq_base + SPRD_PMIC_INT_EN;
 		ddata->irq_chip.ack_base = 0;
 		ddata->irq_chip.num_regs = 1;
 		ddata->irq_chip.num_irqs = pdata->num_irqs;
-		ddata->irq_chip.mask_invert = true;
 		ddata->irq_chip.handle_pre_irq = sprd_pmic_handle_pre_irq;
 		ddata->irq_chip.handle_post_irq = sprd_pmic_handle_post_irq;
 		ddata->irq_chip.irq_drv_data = ddata;

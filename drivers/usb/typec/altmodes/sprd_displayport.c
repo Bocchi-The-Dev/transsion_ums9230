@@ -15,7 +15,7 @@
 #include <linux/module.h>
 #include <linux/usb/pd_vdo.h>
 #include <linux/usb/typec_dp.h>
-#include "displayport.h"
+#include "sprd_displayport.h"
 
 #define DP_HEADER(_dp, ver, cmd)	(VDO((_dp)->alt->svid, 1, ver, cmd)	\
 					 | VDO_OPOS(USB_TYPEC_DP_MODE))
@@ -76,7 +76,7 @@ static int sprd_dp_altmode_notify(struct sprd_dp_altmode *dp)
 
 static int sprd_dp_altmode_configure(struct sprd_dp_altmode *dp, u8 con)
 {
-	u32 conf = DP_CONF_SIGNALING_DP; /* Only DP signaling supported */
+	u32 conf = DP_CONF_SIGNALLING_HBR3 << DP_CONF_SIGNALLING_SHIFT; /* Only DP signaling supported */
 	u8 pin_assign = 0;
 	bool receptacle = dp->alt->vdo & DP_CAP_RECEPTACLE;
 

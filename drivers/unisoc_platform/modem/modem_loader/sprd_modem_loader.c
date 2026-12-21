@@ -17,6 +17,7 @@
 #include <linux/mm.h>
 #include <linux/module.h>
 #include <linux/io.h>
+#include <linux/of.h>
 #include <linux/of_device.h>
 #include <linux/poll.h>
 #include <linux/delay.h>
@@ -1399,7 +1400,7 @@ static int modem_probe(struct platform_device *pdev)
 	return 0;
 }
 
-static int  modem_remove(struct platform_device *pdev)
+static void modem_remove(struct platform_device *pdev)
 {
 	struct modem_device *modem = platform_get_drvdata(pdev);
 
@@ -1416,8 +1417,6 @@ static int  modem_remove(struct platform_device *pdev)
 #endif
 		platform_set_drvdata(pdev, NULL);
 	}
-
-	return 0;
 }
 
 static struct platform_driver modem_driver = {
@@ -1431,7 +1430,7 @@ static struct platform_driver modem_driver = {
 
 static int __init modem_init(void)
 {
-	modem_class = class_create(THIS_MODULE, "ext_modem");
+	modem_class = class_create("ext_modem");
 	if (IS_ERR(modem_class))
 		return PTR_ERR(modem_class);
 

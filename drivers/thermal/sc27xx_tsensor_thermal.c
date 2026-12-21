@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: GPL-2.0
 // Copyright (C) 2022 Spreadtrum Communications Inc.
 
+#include <linux/delay.h>
 #include <linux/init.h>
 #include <linux/kernel.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
+#include <linux/of.h>
 #include <linux/platform_device.h>
 #include <linux/regmap.h>
 #include <linux/thermal.h>
@@ -257,7 +259,7 @@ static int get_boot_mode(void)
 
 static int sc27xx_tsensor_get_temp(struct thermal_zone_device *tz, int *temp)
 {
-	struct sc27xx_tsen *tsen = tz->devdata;
+	struct sc27xx_tsen *tsen = thermal_zone_device_priv(tz);
 	int ret;
 
 	if (tsen->id == 0)

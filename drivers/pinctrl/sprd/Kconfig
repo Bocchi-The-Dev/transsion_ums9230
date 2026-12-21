@@ -19,3 +19,14 @@ config PINCTRL_SPRD_SC9860
 	select PINCTRL_SPRD
 	help
 	  Say Y here to enable Spreadtrum SC9860 pinctrl driver
+
+config PINCTRL_SPRD_QOGIRL6
+	tristate "Spreadtrum qogirl6 pinctrl driver"
+	depends on OF
+	depends on ARCH_SPRD || COMPILE_TEST
+	select PINCTRL_SPRD
+	help
+	  Say Y here to enable Spreadtrum qogirl6 pinctrl driver
+	  PINCTRL_SPRD_QOGIRL6=y for buildin
+	  PINCTRL_SPRD_QOGIRL6=m for KO
+	  PINCTRL_SPRD_QOGIRL6 is not set for no building

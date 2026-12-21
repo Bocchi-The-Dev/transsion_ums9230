@@ -19,38 +19,39 @@
 #include <linux/device.h>
 #include <linux/slab.h>
 
-#include <linux/rpmb.h>
+#include <linux/sprd_rpmb.h>
 #include "rpmb-cdev.h"
 
 static DEFINE_IDA(rpmb_ida);
 
 /**
- * rpmb_dev_get - increase rpmb device ref counter
+ * sprd_rpmb_dev_get - increase rpmb device ref counter
  *
  * @rdev: rpmb device
  */
-struct rpmb_dev *rpmb_dev_get(struct rpmb_dev *rdev)
+struct sprd_rpmb_dev *sprd_rpmb_dev_get(struct sprd_rpmb_dev *rdev)
 {
 	return get_device(&rdev->dev) ? rdev : NULL;
 }
-EXPORT_SYMBOL_GPL(rpmb_dev_get);
+EXPORT_SYMBOL_GPL(sprd_rpmb_dev_get);
 
 /**
- * rpmb_dev_put - decrease rpmb device ref counter
+ * sprd_rpmb_dev_put - decrease rpmb device ref counter
  *
  * @rdev: rpmb device
  */
-void rpmb_dev_put(struct rpmb_dev *rdev)
+void sprd_rpmb_dev_put(struct sprd_rpmb_dev *rdev)
 {
 	put_device(&rdev->dev);
 }
-EXPORT_SYMBOL_GPL(rpmb_dev_put);
+EXPORT_SYMBOL_GPL(sprd_rpmb_dev_put);
 
-static int rpmb_request_verify(struct rpmb_dev *rdev, struct rpmb_data *rpmbd)
+static int rpmb_request_verify(struct sprd_rpmb_dev *rdev,
+			       struct sprd_rpmb_data *rpmbd)
 {
 	u16 req_type, block_count;
-	struct rpmb_cmd *in_cmd = &rpmbd->icmd;
-	struct rpmb_cmd *out_cmd = &rpmbd->ocmd;
+	struct sprd_rpmb_cmd *in_cmd = &rpmbd->icmd;
+	struct sprd_rpmb_cmd *out_cmd = &rpmbd->ocmd;
 
 	if (!in_cmd->frames || !in_cmd->nframes ||
 	    !out_cmd->frames || !out_cmd->nframes)
@@ -125,12 +126,12 @@ static int rpmb_request_verify(struct rpmb_dev *rdev, struct rpmb_data *rpmbd)
  * @ncmds: number of commands
  *
  */
-static void rpmb_cmd_fixup(struct rpmb_dev *rdev,
-			   struct rpmb_cmd *cmds, u32 ncmds)
+static void rpmb_cmd_fixup(struct sprd_rpmb_dev *rdev,
+			   struct sprd_rpmb_cmd *cmds, u32 ncmds)
 {
 	int i;
 
-	if (rdev->ops->type != RPMB_TYPE_EMMC)
+	if (rdev->ops->type != SPRD_RPMB_TYPE_EMMC)
 		return;
 
 	/* Fixup RPMB_READ_DATA specific to eMMC
@@ -158,7 +159,8 @@ static void rpmb_cmd_fixup(struct rpmb_dev *rdev,
  *         -EOPNOTSUPP if device doesn't support the requested operation
  *         < 0 if the operation fails
  */
-int rpmb_cmd_seq(struct rpmb_dev *rdev, struct rpmb_cmd *cmds, u32 ncmds)
+int sprd_rpmb_cmd_seq(struct sprd_rpmb_dev *rdev,
+		      struct sprd_rpmb_cmd *cmds, u32 ncmds)
 {
 	int err;
 
@@ -174,9 +176,9 @@ int rpmb_cmd_seq(struct rpmb_dev *rdev, struct rpmb_cmd *cmds, u32 ncmds)
 	mutex_unlock(&rdev->lock);
 	return err;
 }
-EXPORT_SYMBOL_GPL(rpmb_cmd_seq);
+EXPORT_SYMBOL_GPL(sprd_rpmb_cmd_seq);
 
-static void rpmb_cmd_set(struct rpmb_cmd *cmd, u32 flags,
+static void rpmb_cmd_set(struct sprd_rpmb_cmd *cmd, u32 flags,
 			 struct rpmb_frame *frames, u32 nframes)
 {
 	cmd->flags = flags;
@@ -185,7 +187,7 @@ static void rpmb_cmd_set(struct rpmb_cmd *cmd, u32 flags,
 }
 
 /**
- * rpmb_cmd_req - send rpmb request command
+ * sprd_rpmb_cmd_req - send rpmb request command
  *
  * @rdev: rpmb device
  * @rpmbd: rpmb request data
@@ -195,9 +197,9 @@ static void rpmb_cmd_set(struct rpmb_cmd *cmd, u32 flags,
  *         -EOPNOTSUPP if device doesn't support the requested operation
  *         < 0 if the operation fails
  */
-int rpmb_cmd_req(struct rpmb_dev *rdev, struct rpmb_data *rpmbd)
+int sprd_rpmb_cmd_req(struct sprd_rpmb_dev *rdev, struct sprd_rpmb_data *rpmbd)
 {
-	struct rpmb_cmd cmd[3];
+	struct sprd_rpmb_cmd cmd[3];
 	struct rpmb_frame *res_frame;
 	u32 cnt_in, cnt_out;
 	u32 ncmds;
@@ -253,68 +255,67 @@ int rpmb_cmd_req(struct rpmb_dev *rdev, struct rpmb_data *rpmbd)
 
 	return ret;
 }
-EXPORT_SYMBOL_GPL(rpmb_cmd_req);
+EXPORT_SYMBOL_GPL(sprd_rpmb_cmd_req);
 
 static void rpmb_dev_release(struct device *dev)
 {
-	struct rpmb_dev *rdev = to_rpmb_dev(dev);
+	struct sprd_rpmb_dev *rdev = to_sprd_rpmb_dev(dev);
 
-	ida_simple_remove(&rpmb_ida, rdev->id);
+	ida_free(&rpmb_ida, rdev->id);
 	kfree(rdev);
 }
 
-struct class rpmb_class = {
+const struct class sprd_rpmb_class = {
 	.name = "rpmb",
-	.owner = THIS_MODULE,
 	.dev_release = rpmb_dev_release,
 };
-EXPORT_SYMBOL(rpmb_class);
+EXPORT_SYMBOL(sprd_rpmb_class);
 
 /**
- * rpmb_dev_find_device - return first matching rpmb device
+ * sprd_rpmb_dev_find_device - return first matching rpmb device
  *
  * @data: data for the match function
  * @match: the matching function
  *
  * Return: matching rpmb device or NULL on failure
  */
-struct rpmb_dev *rpmb_dev_find_device(void *data,
+struct sprd_rpmb_dev *sprd_rpmb_dev_find_device(const void *data,
 		     int (*match)(struct device *dev, const void *data))
 {
 	struct device *dev;
 
-	dev = class_find_device(&rpmb_class, NULL, data, match);
+	dev = class_find_device(&sprd_rpmb_class, NULL, data, match);
 
-	return dev ? to_rpmb_dev(dev) : NULL;
+	return dev ? to_sprd_rpmb_dev(dev) : NULL;
 }
-EXPORT_SYMBOL_GPL(rpmb_dev_find_device);
+EXPORT_SYMBOL_GPL(sprd_rpmb_dev_find_device);
 
 static int match_by_type(struct device *dev, const void *data)
 {
-	struct rpmb_dev *rdev = to_rpmb_dev(dev);
-	enum rpmb_type *type = (enum rpmb_type *)data;
+	struct sprd_rpmb_dev *rdev = to_sprd_rpmb_dev(dev);
+	const enum sprd_rpmb_type *type = data;
 
-	return (*type == RPMB_TYPE_ANY || rdev->ops->type == *type);
+	return (*type == SPRD_RPMB_TYPE_ANY || rdev->ops->type == *type);
 }
 
 /**
- * rpmb_dev_get_by_type - return first registered rpmb device
+ * sprd_rpmb_dev_get_by_type - return first registered rpmb device
  *      with matching type.
- *      If run with RPMB_TYPE_ANY the first an probably only
+ *      If run with SPRD_RPMB_TYPE_ANY the first and probably only
  *      device is returned
  *
- * @type: rpbm underlying device type
+ * @type: rpmb underlying device type
  *
  * Return: matching rpmb device or NULL/ERR_PTR on failure
  */
-struct rpmb_dev *rpmb_dev_get_by_type(enum rpmb_type type)
+struct sprd_rpmb_dev *sprd_rpmb_dev_get_by_type(enum sprd_rpmb_type type)
 {
-	if (type > RPMB_TYPE_MAX)
+	if (type > SPRD_RPMB_TYPE_MAX)
 		return ERR_PTR(-EINVAL);
 
-	return rpmb_dev_find_device(&type, match_by_type);
+	return sprd_rpmb_dev_find_device(&type, match_by_type);
 }
-EXPORT_SYMBOL_GPL(rpmb_dev_get_by_type);
+EXPORT_SYMBOL_GPL(sprd_rpmb_dev_get_by_type);
 
 static int match_by_parent(struct device *dev, const void *data)
 {
@@ -324,35 +325,35 @@ static int match_by_parent(struct device *dev, const void *data)
 }
 
 /**
- * rpmb_dev_find_by_device - retrieve rpmb device from the parent device
+ * sprd_rpmb_dev_find_by_device - retrieve rpmb device from the parent device
  *
  * @parent: parent device of the rpmb device
  *
  * Return: NULL if there is no rpmb device associated with the parent device
  */
-struct rpmb_dev *rpmb_dev_find_by_device(struct device *parent)
+struct sprd_rpmb_dev *sprd_rpmb_dev_find_by_device(struct device *parent)
 {
 	if (!parent)
 		return NULL;
 
-	return rpmb_dev_find_device(parent, match_by_parent);
+	return sprd_rpmb_dev_find_device(parent, match_by_parent);
 }
-EXPORT_SYMBOL_GPL(rpmb_dev_find_by_device);
+EXPORT_SYMBOL_GPL(sprd_rpmb_dev_find_by_device);
 
 static ssize_t type_show(struct device *dev,
 			 struct device_attribute *attr, char *buf)
 {
-	struct rpmb_dev *rdev = to_rpmb_dev(dev);
+	struct sprd_rpmb_dev *rdev = to_sprd_rpmb_dev(dev);
 	ssize_t ret;
 
 	switch (rdev->ops->type) {
-	case RPMB_TYPE_EMMC:
+	case SPRD_RPMB_TYPE_EMMC:
 		ret = sprintf(buf, "EMMC\n");
 		break;
-	case RPMB_TYPE_UFS:
+	case SPRD_RPMB_TYPE_UFS:
 		ret = sprintf(buf, "UFS\n");
 		break;
-	case RPMB_TYPE_SIM:
+	case SPRD_RPMB_TYPE_SIM:
 		ret = sprintf(buf, "SIM\n");
 		break;
 	default:
@@ -365,11 +366,11 @@ static ssize_t type_show(struct device *dev,
 static DEVICE_ATTR_RO(type);
 
 static ssize_t id_read(struct file *file, struct kobject *kobj,
-		       struct bin_attribute *attr, char *buf,
+		       const struct bin_attribute *attr, char *buf,
 		       loff_t off, size_t count)
 {
 	struct device *dev = kobj_to_dev(kobj);
-	struct rpmb_dev *rdev = to_rpmb_dev(dev);
+	struct sprd_rpmb_dev *rdev = to_sprd_rpmb_dev(dev);
 	size_t sz = min_t(size_t, rdev->ops->dev_id_len, PAGE_SIZE);
 
 	if (!rdev->ops->dev_id)
@@ -382,7 +383,7 @@ static BIN_ATTR_RO(id, 0);
 static ssize_t reliable_wr_cnt_show(struct device *dev,
 				    struct device_attribute *attr, char *buf)
 {
-	struct rpmb_dev *rdev = to_rpmb_dev(dev);
+	struct sprd_rpmb_dev *rdev = to_sprd_rpmb_dev(dev);
 
 	return sprintf(buf, "%u\n", rdev->ops->reliable_wr_cnt);
 }
@@ -394,12 +395,12 @@ static struct attribute *rpmb_attrs[] = {
 	NULL,
 };
 
-static struct bin_attribute *rpmb_bin_attributes[] = {
+static const struct bin_attribute *const rpmb_bin_attributes[] = {
 	&bin_attr_id,
 	NULL,
 };
 
-static struct attribute_group rpmb_attr_group = {
+static const struct attribute_group rpmb_attr_group = {
 	.attrs = rpmb_attrs,
 	.bin_attrs = rpmb_bin_attributes,
 };
@@ -410,46 +411,46 @@ static const struct attribute_group *rpmb_attr_groups[] = {
 };
 
 /**
- * rpmb_dev_unregister - unregister RPMB partition from the RPMB subsystem
+ * sprd_rpmb_dev_unregister - unregister RPMB partition from the RPMB subsystem
  *
  * @dev: parent device of the rpmb device
  */
-int rpmb_dev_unregister(struct device *dev)
+int sprd_rpmb_dev_unregister(struct device *dev)
 {
-	struct rpmb_dev *rdev;
+	struct sprd_rpmb_dev *rdev;
 
 	if (!dev)
 		return -EINVAL;
 
-	rdev = rpmb_dev_find_by_device(dev);
+	rdev = sprd_rpmb_dev_find_by_device(dev);
 	if (!rdev) {
 		dev_warn(dev, "no disk found %s\n", dev_name(dev->parent));
 		return -ENODEV;
 	}
 
-	rpmb_dev_put(rdev);
+	sprd_rpmb_dev_put(rdev);
 
 	mutex_lock(&rdev->lock);
 	rpmb_cdev_del(rdev);
 	device_del(&rdev->dev);
 	mutex_unlock(&rdev->lock);
 
-	rpmb_dev_put(rdev);
+	sprd_rpmb_dev_put(rdev);
 
 	return 0;
 }
-EXPORT_SYMBOL_GPL(rpmb_dev_unregister);
+EXPORT_SYMBOL_GPL(sprd_rpmb_dev_unregister);
 
 /**
- * rpmb_dev_register - register RPMB partition with the RPMB subsystem
+ * sprd_rpmb_dev_register - register RPMB partition with the RPMB subsystem
  *
  * @dev: storage device of the rpmb device
  * @ops: device specific operations
  */
-struct rpmb_dev *rpmb_dev_register(struct device *dev,
-				   const struct rpmb_ops *ops)
+struct sprd_rpmb_dev *sprd_rpmb_dev_register(struct device *dev,
+					     const struct sprd_rpmb_ops *ops)
 {
-	struct rpmb_dev *rdev;
+	struct sprd_rpmb_dev *rdev;
 	int id;
 	int ret;
 
@@ -459,14 +460,14 @@ struct rpmb_dev *rpmb_dev_register(struct device *dev,
 	if (!ops->cmd_seq)
 		return ERR_PTR(-EINVAL);
 
-	if (ops->type == RPMB_TYPE_ANY || ops->type > RPMB_TYPE_MAX)
+	if (ops->type == SPRD_RPMB_TYPE_ANY || ops->type > SPRD_RPMB_TYPE_MAX)
 		return ERR_PTR(-EINVAL);
 
 	rdev = kzalloc(sizeof(*rdev), GFP_KERNEL);
 	if (!rdev)
 		return ERR_PTR(-ENOMEM);
 
-	id = ida_simple_get(&rpmb_ida, 0, 0, GFP_KERNEL);
+	id = ida_alloc(&rpmb_ida, GFP_KERNEL);
 	if (id < 0) {
 		ret = id;
 		goto exit;
@@ -477,7 +478,7 @@ struct rpmb_dev *rpmb_dev_register(struct device *dev,
 	rdev->id = id;
 
 	dev_set_name(&rdev->dev, "rpmb%d", id);
-	rdev->dev.class = &rpmb_class;
+	rdev->dev.class = &sprd_rpmb_class;
 	rdev->dev.parent = dev;
 	rdev->dev.groups = rpmb_attr_groups;
 
@@ -493,18 +494,18 @@ struct rpmb_dev *rpmb_dev_register(struct device *dev,
 
 exit:
 	if (id >= 0)
-		ida_simple_remove(&rpmb_ida, id);
+		ida_free(&rpmb_ida, id);
 	kfree(rdev);
 	return ERR_PTR(ret);
 }
-EXPORT_SYMBOL_GPL(rpmb_dev_register);
+EXPORT_SYMBOL_GPL(sprd_rpmb_dev_register);
 
 static int __init rpmb_init(void)
 {
 	int ret = 0;
 
 	ida_init(&rpmb_ida);
-	ret = class_register(&rpmb_class);
+	ret = class_register(&sprd_rpmb_class);
 	if (ret) {
 		pr_err("failed to register rpmb class!\n");
 		return ret;
@@ -515,7 +516,7 @@ static int __init rpmb_init(void)
 static void __exit rpmb_exit(void)
 {
 	rpmb_cdev_exit();
-	class_unregister(&rpmb_class);
+	class_unregister(&sprd_rpmb_class);
 	ida_destroy(&rpmb_ida);
 }
 

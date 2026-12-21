@@ -13,6 +13,7 @@
 #include <linux/of.h>
 #include <linux/of_address.h>
 #include <linux/of_device.h>
+#include <linux/of_platform.h>
 #include <linux/platform_device.h>
 #include <linux/regmap.h>
 
@@ -304,7 +305,7 @@ static int apsys_dvfs_class_init(void)
 {
 	pr_info("apsys dvfs class init\n");
 
-	dvfs_class = class_create(THIS_MODULE, "dvfs");
+	dvfs_class = class_create("dvfs");
 	if (IS_ERR(dvfs_class)) {
 		pr_err("Unable to create apsys dvfs class\n");
 		return PTR_ERR(dvfs_class);
@@ -396,9 +397,8 @@ static int apsys_dvfs_probe(struct platform_device *pdev)
 
 	return 0;
 }
-static int apsys_dvfs_remove(struct platform_device *pdev)
+static void apsys_dvfs_remove(struct platform_device *pdev)
 {
-	return 0;
 }
 
 static const struct sprd_apsys_dvfs_ops qogirl6_apsys_ops = {

@@ -11,6 +11,7 @@
 #include <linux/of.h>
 #include <linux/platform_device.h>
 #include <linux/regmap.h>
+#include <linux/wakeup_reason.h>
 
 /* EIC registers definition */
 #define SPRD_PMIC_EIC_DATA		0x0
@@ -57,7 +58,7 @@ struct sprd_pmic_eic {
 	struct gpio_chip chip;
 	struct regmap *map;
 	u32 offset;
-	u8 reg[CACHE_NR_REGS];
+	u16 reg[CACHE_NR_REGS];
 	struct mutex buslock;
 	int irq;
 };
@@ -279,6 +280,7 @@ static irqreturn_t sprd_pmic_eic_irq_handler(int irq, void *data)
 		sprd_pmic_eic_update(chip, n, SPRD_PMIC_EIC_IC, 1);
 
 		girq = irq_find_mapping(chip->irq.domain, n);
+		log_threaded_irq_wakeup_reason(girq, irq);
 		handle_nested_irq(girq);
 
 		/*
@@ -330,6 +332,7 @@ static int sprd_pmic_eic_probe(struct platform_device *pdev)
 
 	ret = devm_request_threaded_irq(&pdev->dev, pmic_eic->irq, NULL,
 					sprd_pmic_eic_irq_handler,
+					IRQF_TRIGGER_LOW |
 					IRQF_ONESHOT | IRQF_NO_SUSPEND,
 					dev_name(&pdev->dev), pmic_eic);
 	if (ret) {

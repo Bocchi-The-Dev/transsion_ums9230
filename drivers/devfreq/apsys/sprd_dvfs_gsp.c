@@ -699,10 +699,9 @@ err:
 	return ret;
 }
 
-static int gsp_dvfs_remove(struct platform_device *pdev)
+static void gsp_dvfs_remove(struct platform_device *pdev)
 {
 	pr_info("gsp_dvfs_remove\n");
-	return 0;
 }
 
 static const struct sprd_gsp_dvfs_ops qogirn6pro_gsp_dvfs = {

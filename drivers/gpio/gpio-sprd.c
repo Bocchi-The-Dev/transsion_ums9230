@@ -54,6 +54,11 @@ static void sprd_gpio_update(struct gpio_chip *chip, unsigned int offset,
 	unsigned long flags;
 	u32 tmp;
 
+	if (offset > SPRD_GPIO_NR) {
+		dev_err(chip->parent, "gpio number exceeds maximum.\n");
+		return;
+	}
+
 	raw_spin_lock_irqsave(&sprd_gpio->lock, flags);
 	tmp = readl_relaxed(base + reg);
 
@@ -71,6 +76,11 @@ static int sprd_gpio_read(struct gpio_chip *chip, unsigned int offset, u16 reg)
 	struct sprd_gpio *sprd_gpio = gpiochip_get_data(chip);
 	void __iomem *base = sprd_gpio_bank_base(sprd_gpio,
 						 offset / SPRD_GPIO_BANK_NR);
+
+	if (offset > SPRD_GPIO_NR) {
+		dev_err(chip->parent, "gpio number exceeds maximum.\n");
+		return -EINVAL;
+	}
 
 	return !!(readl_relaxed(base + reg) & BIT(SPRD_GPIO_BIT(offset)));
 }

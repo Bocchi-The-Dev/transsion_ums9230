@@ -19,6 +19,7 @@
 #include <linux/cdev.h>
 #include <linux/kernel.h>
 #include <linux/module.h>
+#include <linux/of.h>
 #include <linux/of_device.h>
 #include <linux/platform_device.h>
 #include <linux/poll.h>
@@ -463,7 +464,7 @@ static int spool_probe(struct platform_device *pdev)
 	return 0;
 }
 
-static int spool_remove(struct platform_device *pdev)
+static void spool_remove(struct platform_device *pdev)
 {
 	struct spool_device *priv = (struct spool_device *)
 		platform_get_drvdata(pdev);
@@ -471,8 +472,6 @@ static int spool_remove(struct platform_device *pdev)
 	destroy_spool(priv);
 
 	platform_set_drvdata(pdev, NULL);
-
-	return 0;
 }
 
 static const struct of_device_id spool_match_table[] = {
@@ -491,7 +490,7 @@ static struct platform_driver spool_driver = {
 
 static int __init spool_init(void)
 {
-	spool_class = class_create(THIS_MODULE, "spool");
+	spool_class = class_create("spool");
 	if (IS_ERR(spool_class))
 		return PTR_ERR(spool_class);
 

@@ -535,10 +535,9 @@ static int sc2730_regulator_probe(struct platform_device *pdev)
 	return 0;
 }
 
-static int sc2730_regulator_remove(struct platform_device *pdev)
+static void sc2730_regulator_remove(struct platform_device *pdev)
 {
 	debugfs_remove_recursive(debugfs_root);
-	return 0;
 }
 
 static const struct of_device_id sc2730_regulator_match[] = {

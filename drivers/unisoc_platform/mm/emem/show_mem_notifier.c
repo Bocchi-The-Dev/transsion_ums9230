@@ -5,7 +5,6 @@
 
 #define pr_fmt(fmt) KBUILD_MODNAME ": " fmt
 
-#include <linux/android_debug_symbols.h>
 #include <linux/mm.h>
 #include <linux/mm/emem.h>
 #include <linux/module.h>
@@ -32,15 +31,7 @@ void unisoc_enhanced_show_mem(void)
 	struct sysinfo si;
 
 	pr_info("Enhanced Mem-Info:E_SHOW_MEM_ALL\n");
-#ifdef ADS_SHOW_MEM
-	{
-		void (*fun)(unsigned int filter, nodemask_t *nodemask);
-
-		fun = android_debug_symbol(ADS_SHOW_MEM);
-		if (fun != NULL)
-			(*fun)(0, NULL);
-	}
-#endif
+	show_mem();
 	si_meminfo(&si);
 	pr_info("MemTotal:       %8lu kB\n"
 		"Buffers:        %8lu kB\n"

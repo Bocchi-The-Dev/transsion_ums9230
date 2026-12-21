@@ -6,7 +6,7 @@
  *
  */
 
-#include <asm/unaligned.h>
+#include <linux/unaligned.h>
 #include <linux/delay.h>
 #include <linux/mfd/syscon.h>
 #include <linux/of.h>
@@ -15,7 +15,7 @@
 #include <linux/time.h>
 #include <linux/sprd_soc_id.h>
 #include <dt-bindings/soc/sprd,qogirl6-regs.h>
-#include <linux/rpmb.h>
+#include <linux/sprd_rpmb.h>
 #include <linux/reset.h>
 #include <linux/nvmem-consumer.h>
 #include <linux/regulator/consumer.h>
@@ -23,6 +23,7 @@
 
 #include <ufs/ufshcd.h>
 #include "../core/ufshcd-priv.h"
+#include "../core/ufs_trace_types.h"
 #include "ufshcd-pltfrm.h"
 #include "ufs-sprd.h"
 #include "ufs-sprd-qogirl6.h"
@@ -325,7 +326,7 @@ static void ufs_sprd_get_debug_regs(struct ufs_hba *hba, enum ufs_event_type evt
 
 }
 
-int syscon_get_args(struct device *dev, struct ufs_sprd_host *host)
+static int syscon_get_args(struct device *dev, struct ufs_sprd_host *host)
 {
 	int ret = 0;
 	struct ufs_sprd_ums9230_data *priv =
@@ -525,7 +526,7 @@ static int ufs_sprd_priv_parse_dt(struct device *dev,
 	return 0;
 }
 
-void ufs_sprd_reset_pre(struct ufs_sprd_host *host)
+static void ufs_sprd_reset_pre(struct ufs_sprd_host *host)
 {
 	struct ufs_sprd_ums9230_data *priv =
 		(struct ufs_sprd_ums9230_data *) host->ufs_priv_data;
@@ -551,7 +552,7 @@ void ufs_sprd_reset_pre(struct ufs_sprd_host *host)
 				  priv->ahb_ufs_ies_en.mask);
 }
 
-int ufs_sprd_reset(struct ufs_sprd_host *host)
+static int ufs_sprd_reset(struct ufs_sprd_host *host)
 {
 	int ret = 0;
 	u32 aon_ver_id = 0;
@@ -805,12 +806,14 @@ static int sprd_ufs_pwrchange(struct ufs_hba *hba)
 	pwr_info.pwr_tx = SLOW_MODE;
 	pwr_info.hs_rate = 0;
 
-	ret = ufshcd_config_pwr_mode(hba, &(pwr_info));
+	ret = ufshcd_config_pwr_mode(hba, &(pwr_info),
+				     UFSHCD_PMC_POLICY_DONT_FORCE);
 	if (ret)
 		goto out;
 	if ((((hba->max_pwr_info.info.pwr_tx) << 4) |
 		(hba->max_pwr_info.info.pwr_rx)) == HS_MODE_VAL)
-		ret = ufshcd_config_pwr_mode(hba, &(hba->max_pwr_info.info));
+		ret = ufshcd_config_pwr_mode(hba, &(hba->max_pwr_info.info),
+					     UFSHCD_PMC_POLICY_DONT_FORCE);
 
 out:
 	return ret;
@@ -832,8 +835,8 @@ static void sprd_ufs_vh_send_uic(struct ufs_hba *hba,
 	 */
 	if (ucmd->command == UIC_CMD_DME_LINK_STARTUP && str == UFS_CMD_SEND &&
 			(ufshcd_readl(hba, REG_CONTROLLER_STATUS) & DEVICE_PRESENT)) {
-		cmd->command = UIC_CMD_DME_PEER_GET;
-		cmd->argument1 = UIC_ARG_MIB(PA_AVAILRXDATALANES);
+		*(u32 *)&cmd->command = UIC_CMD_DME_PEER_GET;
+		*(u32 *)&cmd->argument1 = UIC_ARG_MIB(PA_AVAILRXDATALANES);
 		ufshcd_writel(hba, cmd->argument1, REG_UIC_COMMAND_ARG_1);
 	}
 }
@@ -865,10 +868,13 @@ static int ufs_sprd_init(struct ufs_hba *hba)
 	if (ret < 0)
 		return ret;
 
-	hba->host->hostt->ioctl = ufshcd_sprd_ioctl;
+	host->orig_hostt = hba->host->hostt;
+	host->hostt = *hba->host->hostt;
+	host->hostt.ioctl = ufshcd_sprd_ioctl;
 #ifdef CONFIG_COMPAT
-	hba->host->hostt->compat_ioctl = ufshcd_sprd_ioctl;
+	host->hostt.compat_ioctl = ufshcd_sprd_ioctl;
 #endif
+	hba->host->hostt = &host->hostt;
 
 	host->priv_vh_send_uic = sprd_ufs_vh_send_uic;
 
@@ -890,7 +896,7 @@ static int ufs_sprd_init(struct ufs_hba *hba)
  * ufs_sprd_hw_init - controller enable and reset
  * @hba: host controller instance
  */
-int ufs_sprd_hw_init(struct ufs_hba *hba)
+static int ufs_sprd_hw_init(struct ufs_hba *hba)
 {
 	struct ufs_sprd_host *host = ufshcd_get_variant(hba);
 
@@ -901,6 +907,9 @@ static void ufs_sprd_exit(struct ufs_hba *hba)
 {
 	struct device *dev = hba->dev;
 	struct ufs_sprd_host *host = ufshcd_get_variant(hba);
+
+	if (host && host->orig_hostt)
+		hba->host->hostt = host->orig_hostt;
 
 	devm_kfree(dev, host);
 	hba->priv = NULL;
@@ -1140,15 +1149,15 @@ static int ufs_sprd_send_uic_cmd(struct ufs_hba *hba, struct uic_command *uic_cm
 
 static int ufs_sprd_dme_link_startup(struct ufs_hba *hba)
 {
-	struct uic_command uic_cmd = {0};
+	struct uic_command uic_cmd = {
+		.command = UIC_CMD_DME_LINK_STARTUP,
+	};
 	unsigned long flags;
 	int retry = 5;
 	int ret;
 
-	uic_cmd.command = UIC_CMD_DME_LINK_STARTUP;
-
 link_retry:
-	ufshcd_hold(hba, false);
+	ufshcd_hold(hba);
 	mutex_lock(&hba->uic_cmd_mutex);
 	usleep_range(1000, 1050);
 
@@ -1208,10 +1217,8 @@ static int ufs_sprd_link_startup_notify(struct ufs_hba *hba,
 		 * and device TX LCC are disabled once link startup is
 		 * completed.
 		 */
-		if (ufshcd_get_local_unipro_ver(hba) != UFS_UNIPRO_VER_1_41)
-			err = ufshcd_dme_set(hba,
-					UIC_ARG_MIB(PA_LOCAL_TX_LCC_ENABLE),
-					0);
+		if (hba->ufs_version > ufshci_version(1, 1))
+			err = ufshcd_disable_host_tx_lcc(hba);
 
 		ufs_sprd_dme_link_startup(hba);
 
@@ -1242,7 +1249,6 @@ static int ufs_sprd_link_startup_notify(struct ufs_hba *hba,
 
 static int ufs_sprd_pwr_change_notify(struct ufs_hba *hba,
 		enum ufs_notify_change_status status,
-		struct ufs_pa_layer_attr *desired_pwr_mode,
 		struct ufs_pa_layer_attr *final_params)
 {
 	int err = 0;
@@ -1255,8 +1261,6 @@ static int ufs_sprd_pwr_change_notify(struct ufs_hba *hba,
 
 	switch (status) {
 	case PRE_CHANGE:
-		memcpy(final_params, desired_pwr_mode, sizeof(struct ufs_pa_layer_attr));
-		break;
 	case POST_CHANGE:
 		/* Set auto h8 ilde time to 10ms */
 		//ufshcd_auto_hibern8_enable(hba);
@@ -1271,7 +1275,7 @@ out:
 	return err;
 }
 
-void ufs_set_hstxsclk(struct ufs_hba *hba)
+static void __maybe_unused ufs_set_hstxsclk(struct ufs_hba *hba)
 {
 	int ret;
 	struct ufs_sprd_host *host = ufshcd_get_variant(hba);
@@ -1307,12 +1311,13 @@ static int sprd_ufs_pwmmode_change(struct ufs_hba *hba)
 	pwr_info.pwr_tx = SLOW_MODE;
 	pwr_info.hs_rate = 0;
 
-	ret = ufshcd_config_pwr_mode(hba, &(pwr_info));
+	ret = ufshcd_config_pwr_mode(hba, &(pwr_info),
+				     UFSHCD_PMC_POLICY_DONT_FORCE);
 
 	return ret;
 }
 
-int hibern8_exit_check(struct ufs_hba *hba,
+static int hibern8_exit_check(struct ufs_hba *hba,
 				enum uic_cmd_dme cmd,
 				enum ufs_notify_change_status status)
 {

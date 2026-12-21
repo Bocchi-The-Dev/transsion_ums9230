@@ -26,6 +26,7 @@
 #include <linux/list.h>
 #include <linux/log2.h>
 #include <linux/module.h>
+#include <linux/of.h>
 #include <linux/of_device.h>
 #include <linux/platform_device.h>
 #include <linux/sched.h>
@@ -275,7 +276,7 @@ static int sipx_init_debug(void)
 		pr_err("Failed to add sipx cdev\n");
 		goto free_devno;
 	}
-	sipx_class = class_create(THIS_MODULE, "sipx");
+	sipx_class = class_create("sipx");
 	if (IS_ERR(sipx_class)) {
 		rval = PTR_ERR(sipx_class);
 		pr_err("Failed to create sipx class\n");
@@ -1891,8 +1892,8 @@ static int create_sipx_channel_ctrl(struct sipx_mgr *sipx, u8 channel,
 	}
 
 	/* trigger cp interrupt timer init */
-	hrtimer_init(&sipx_chan->ul_timer, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
-	sipx_chan->ul_timer.function = sipx_ul_trigger_timer_handler;
+	hrtimer_setup(&sipx_chan->ul_timer, sipx_ul_trigger_timer_handler,
+		      CLOCK_MONOTONIC, HRTIMER_MODE_REL);
 	spin_lock_init(&sipx_chan->lock);
 	sipx_chan->ul_timer_active = 0;
 	sipx_chan->ul_timer_val = ns_to_ktime(TIME_TRIGGER_CP_NS);
@@ -2030,7 +2031,6 @@ int sipx_chan_create(u8 dst, u8 channel)
 	struct sipx_mgr *sipx = NULL;
 	struct sipx_channel *sipx_chan = NULL;
 	int ret = 0;
-	struct sched_param param = {.sched_priority = 88};
 
 	pr_info("%s\n", __func__);
 
@@ -2064,8 +2064,8 @@ int sipx_chan_create(u8 dst, u8 channel)
 	}
 	sipx_chan_record[channel] = sipx_chan;
 
-	/* set the thread as a real time thread, and its priority is 11 */
-	sched_setscheduler(sipx_chan->thread, SCHED_RR, &param);
+	/* set the thread as a real time thread */
+	sched_set_fifo(sipx_chan->thread);
 	wake_up_process(sipx_chan->thread);
 #ifdef UL_TEST
 	if (5 == dst && 7 == channel) {
@@ -2134,7 +2134,7 @@ static int sipx_probe(struct platform_device *pdev)
 /*
  * Cleanup sipx device driver.
  */
-static int sipx_remove(struct platform_device *pdev)
+static void sipx_remove(struct platform_device *pdev)
 {
 	struct sipx_mgr *sipx = platform_get_drvdata(pdev);
 	struct sipx_init_data *pdata;
@@ -2149,8 +2149,6 @@ static int sipx_remove(struct platform_device *pdev)
 		sipx_destroy_pdata(&pdata, &pdev->dev);
 		platform_set_drvdata(pdev, NULL);
 	}
-
-	return 0;
 }
 
 static const struct of_device_id sipx_match_table[] = {

@@ -35,7 +35,7 @@
 BLOCKING_NOTIFIER_HEAD(sprd_iommu_notif_chain);
 
 static int sprd_iommu_probe(struct platform_device *pdev);
-static int sprd_iommu_remove(struct platform_device *pdev);
+static void sprd_iommu_remove(struct platform_device *pdev);
 
 struct system_heap_buffer {
 	struct dma_heap *heap;
@@ -2247,7 +2247,7 @@ errout:
 	return err;
 }
 
-static int sprd_iommu_remove(struct platform_device *pdev)
+static void sprd_iommu_remove(struct platform_device *pdev)
 {
 	struct sprd_iommu_dev *iommu_dev = platform_get_drvdata(pdev);
 	struct device_node *np = pdev->dev.of_node;
@@ -2261,7 +2261,6 @@ static int sprd_iommu_remove(struct platform_device *pdev)
 	iommu_dev->init_data = NULL;
 
 	kfree(iommu_dev);
-	return 0;
 }
 
 static struct platform_driver sprd_iommu_driver = {

@@ -14,6 +14,7 @@
 #include <linux/module.h>
 #include <linux/miscdevice.h>
 #include <linux/nvmem-consumer.h>
+#include <linux/of.h>
 #include <linux/of_device.h>
 #include <linux/platform_device.h>
 #include <linux/slab.h>
@@ -112,14 +113,12 @@ static int sprd_uid_probe(struct platform_device *pdev)
 	return 0;
 }
 
-static int sprd_uid_remove(struct platform_device *pdev)
+static void sprd_uid_remove(struct platform_device *pdev)
 {
 	struct sprd_uid *uid = dev_get_drvdata(&pdev->dev);
 
 	sysfs_remove_group(pdev->dev.kobj.parent, &uid_attribute_group);
 	misc_deregister(&uid->misc);
-
-	return 0;
 }
 
 static const struct of_device_id sprd_uid_of_match[] = {

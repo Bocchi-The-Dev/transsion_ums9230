@@ -18,6 +18,7 @@
 #include <linux/mm.h>
 #include <linux/module.h>
 #include <linux/io.h>
+#include <linux/of.h>
 #include <linux/of_device.h>
 #include <linux/poll.h>
 #include <linux/delay.h>
@@ -413,27 +414,21 @@ static int cp_dump_probe(struct platform_device *pdev)
 
 	mutex_init(&cp_dump->rd_mutex);
 	mutex_init(&cp_dump->wt_mutex);
-	cp_dump->rd_ws = wakeup_source_create("cp_dump_rd_wakeup");
-	cp_dump->wt_ws = wakeup_source_create("cp_dump_wt_wakeup");
-	wakeup_source_add(cp_dump->rd_ws);
-	wakeup_source_add(cp_dump->wt_ws);
+	cp_dump->rd_ws = wakeup_source_register(NULL, "cp_dump_rd_wakeup");
+	cp_dump->wt_ws = wakeup_source_register(NULL, "cp_dump_wt_wakeup");
 
 	return 0;
 }
 
-static int  cp_dump_remove(struct platform_device *pdev)
+static void cp_dump_remove(struct platform_device *pdev)
 {
 	if (cp_dump) {
-		wakeup_source_remove(cp_dump->rd_ws);
-		wakeup_source_remove(cp_dump->wt_ws);
-		wakeup_source_destroy(cp_dump->rd_ws);
-		wakeup_source_destroy(cp_dump->wt_ws);
+		wakeup_source_unregister(cp_dump->rd_ws);
+		wakeup_source_unregister(cp_dump->wt_ws);
 		mutex_destroy(&cp_dump->rd_mutex);
 		mutex_destroy(&cp_dump->wt_mutex);
 		misc_deregister(&cp_dump->mdev);
 	}
-
-	return 0;
 }
 
 static struct of_device_id cp_dump_match_table[] = {

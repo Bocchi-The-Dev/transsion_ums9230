@@ -79,7 +79,7 @@ struct tipc_msg_hdr {
 	u32 reserved;
 	u16 len;
 	u16 flags;
-	u8 data[0];
+	u8 data[];
 } __packed;
 
 enum tipc_ctrl_msg_types {
@@ -93,7 +93,7 @@ enum tipc_ctrl_msg_types {
 struct tipc_ctrl_msg {
 	u32 type;
 	u32 body_len;
-	u8  body[0];
+	u8  body[];
 } __packed;
 
 struct tipc_conn_req_body {
@@ -700,8 +700,7 @@ int tipc_chan_connect(struct tipc_chan *chan, const char *name)
 	msg->type = TIPC_CTRL_MSGTYPE_CONN_REQ;
 	msg->body_len  = sizeof(*body);
 
-	strncpy(body->name, name, sizeof(body->name));
-	body->name[sizeof(body->name)-1] = '\0';
+	strscpy(body->name, name, sizeof(body->name));
 
 	mutex_lock(&chan->lock);
 	switch (chan->state) {
@@ -1773,8 +1772,10 @@ static int tipc_virtio_probe(struct virtio_device *vdev)
 	struct tipc_msg_buf *mb;
 	struct scatterlist *sg;
 	int rxvq_num;
-	vq_callback_t *vq_cbs[] = {_rxvq_cb, _txvq_cb};
-	static const char * const vq_names[] = { "rx", "tx" };
+	struct virtqueue_info vqs_info[] = {
+		{ "rx", _rxvq_cb },
+		{ "tx", _txvq_cb },
+	};
 
 	dev_dbg(&vdev->dev, "%s:\n", __func__);
 
@@ -1799,12 +1800,10 @@ static int tipc_virtio_probe(struct virtio_device *vdev)
 	vdev->config->get(vdev, 0, &config, sizeof(config));
 
 	/* copy dev name */
-	strncpy(vds->cdev_name, config.dev_name, sizeof(vds->cdev_name));
-	vds->cdev_name[sizeof(vds->cdev_name)-1] = '\0';
+	strscpy(vds->cdev_name, config.dev_name, sizeof(vds->cdev_name));
 
 	/* find tx virtqueues (rx and tx and in this order) */
-	err = vdev->config->find_vqs(vdev,
-				     2, vqs, vq_cbs, vq_names, NULL, NULL);
+	err = virtio_find_vqs(vdev, 2, vqs, vqs_info, NULL);
 
 	if (err)
 		goto err_find_vqs;
@@ -1930,7 +1929,7 @@ static int __init tipc_init(void)
 	}
 
 	tipc_major = MAJOR(dev);
-	tipc_class = class_create(THIS_MODULE, TRUSTY_IPC_NAME);
+	tipc_class = class_create(TRUSTY_IPC_NAME);
 	if (IS_ERR(tipc_class)) {
 		ret = PTR_ERR(tipc_class);
 		pr_err("%s: class_create failed: %d\n", __func__, ret);
@@ -1964,6 +1963,6 @@ static void __exit tipc_exit(void)
 subsys_initcall(tipc_init);
 module_exit(tipc_exit);
 
-MODULE_DEVICE_TABLE(tipc, tipc_virtio_id_table);
+MODULE_DEVICE_TABLE(virtio, tipc_virtio_id_table);
 MODULE_DESCRIPTION("Trusty IPC driver");
 MODULE_LICENSE("GPL v2");

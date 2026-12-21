@@ -693,10 +693,9 @@ err:
 	return ret;
 }
 
-static int dpu_dvfs_remove(struct platform_device *pdev)
+static void dpu_dvfs_remove(struct platform_device *pdev)
 {
 	pr_info("dpu_dvfs_remove\n");
-	return 0;
 }
 
 static const struct sprd_dpu_dvfs_ops sharkl5pro_dpu_dvfs = {

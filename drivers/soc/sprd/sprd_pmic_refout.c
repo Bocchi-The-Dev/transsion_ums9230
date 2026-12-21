@@ -5,6 +5,7 @@
 #include <linux/export.h>
 #include <linux/kernel.h>
 #include <linux/module.h>
+#include <linux/of.h>
 #include <linux/of_device.h>
 #include <linux/regmap.h>
 #include <linux/platform_device.h>
@@ -104,13 +105,11 @@ static int sprd_pmic_refout_probe(struct platform_device *pdev)
 	return 0;
 }
 
-static int sprd_pmic_refout_remove(struct platform_device *pdev)
+static void sprd_pmic_refout_remove(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
 
 	sysfs_remove_groups(&dev->kobj, pmic_refout_groups);
-
-	return 0;
 }
 
 static const struct of_device_id sprd_pmic_refout_match[] = {

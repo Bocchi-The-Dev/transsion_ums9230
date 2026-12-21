@@ -36,11 +36,11 @@
 #include <asm/memory.h>
 #include <asm/page.h>
 
-#include <linux/android_debug_symbols.h>
 #include <linux/tracepoint.h>
 #if IS_ENABLED(CONFIG_SCHED_WALT)
 #include <linux/unisoc_vd_def.h>
 #endif
+#include <linux/trace_seq.h>
 #include <trace/hooks/vendor_hooks.h>
 #include <trace/hooks/debug.h>
 #include <trace/hooks/ftrace_dump.h>
@@ -73,10 +73,6 @@ static struct seq_buf *unisoc_mem_seq_buf;
 
 static DEFINE_RAW_SPINLOCK(stop_lock);
 static DEFINE_RAW_SPINLOCK(dump_lock);
-
-#ifdef CONFIG_ARM64
-static unsigned long __percpu *irq_stack_symbol;
-#endif
 
 int minidump_add_section(const char *name, int size, struct seq_buf **save_buf)
 {
@@ -123,7 +119,7 @@ void minidump_release_section(const char *name, struct seq_buf *save_buf)
 	kfree(save_buf->buffer);
 	kfree(save_buf);
 }
-#if defined(CONFIG_ARM64)
+#if defined(CONFIG_ARM64) && !defined(MODULE)
 static void minidump_add_irq_stack(void)
 {
 	int cpu;
@@ -134,13 +130,8 @@ static void minidump_add_irq_stack(void)
 	unsigned int i;
 #endif
 
-	irq_stack_symbol  = android_debug_per_cpu_symbol(ADS_IRQ_STACK_PTR);
-
-	if (!irq_stack_symbol)
-		return;
-
 	for_each_possible_cpu(cpu) {
-		irq_stack_base = (unsigned long) per_cpu_ptr(irq_stack_symbol, cpu);
+		irq_stack_base = (unsigned long)per_cpu(irq_stack_ptr, cpu);
 		if (!irq_stack_base)
 			return;
 #ifdef CONFIG_VMAP_STACK
@@ -328,7 +319,7 @@ static void dump_cgroup_state(char *status, struct sched_entity *se_p,
 		dump_task_info(task, status, curr);
 		return;
 	}
-	nr_running = my_q->nr_running;
+	nr_running = my_q->nr_queued;
 	dump_align();
 	SEQ_printf(unisoc_rq_seq_buf, "%s: %d process is grouping\n", status, nr_running);
 	align_offset++;
@@ -367,9 +358,6 @@ static void dump_cfs_rq(struct cfs_rq *cfs, struct task_struct *curr)
 	struct rb_root_cached *rb_root_cached_p = &cfs->tasks_timeline;
 
 	dump_cgroup_state("curr", cfs->curr, curr);
-	dump_cgroup_state("next", cfs->next, curr);
-	dump_cgroup_state("last", cfs->last, curr);
-	dump_cgroup_state("skip", cfs->skip, curr);
 	rb_walk_cfs(rb_root_cached_p, curr);
 }
 
@@ -417,7 +405,7 @@ void unisoc_dump_runqueues(void)
 		SEQ_printf(unisoc_rq_seq_buf, "CPU%d %d process is running\n",
 					cpu, rq->nr_running);
 		dump_task_info(cpu_curr(cpu), "curr", NULL);
-		SEQ_printf(unisoc_rq_seq_buf, " CFS %d process is pending\n", cfs->nr_running);
+		SEQ_printf(unisoc_rq_seq_buf, " CFS %d process is pending\n", cfs->nr_queued);
 		dump_cfs_rq(cfs, cpu_curr(cpu));
 		SEQ_printf(unisoc_rq_seq_buf, " RT %d process is pending\n", rt->rt_nr_running);
 		dump_rt_rq(rt, cpu_curr(cpu));
@@ -469,7 +457,6 @@ static int meminfo_proc_show(struct seq_buf *m)
 	unsigned long pages[NR_LRU_LISTS];
 	unsigned long sreclaimable, sunreclaim;
 	int lru;
-	unsigned long *addr;
 
 	si_meminfo_nolock(&i);
 	si_swapinfo(&i);
@@ -542,10 +529,8 @@ static int meminfo_proc_show(struct seq_buf *m)
 	show_val_kb(m, "PateTables:		",
 			global_node_page_state(NR_PAGETABLE));
 	show_val_kb(m, "NFS_Unstable:	", 0);
-	show_val_kb(m, "Bounce:			",
-			global_zone_page_state(NR_BOUNCE));
-	show_val_kb(m, "WritebackTmp:	",
-			global_node_page_state(NR_WRITEBACK_TEMP));
+	show_val_kb(m, "Bounce:			", 0UL);
+	show_val_kb(m, "WritebackTmp:	", 0UL);
 	show_val_kb(m, "Committed_AS:	", committed);
 	show_val_kb_pf(m, "VmallocTotal:	%8lukB\n",
 			(unsigned long)VMALLOC_TOTAL >> 10);
@@ -572,9 +557,9 @@ static int meminfo_proc_show(struct seq_buf *m)
 #endif
 
 #ifdef CONFIG_CMA
-	addr = (unsigned long *)android_debug_symbol(ADS_TOTAL_CMA);
-	if (addr)
-		show_val_kb(m, "CmaTotal:		", *addr);
+#ifndef MODULE
+	show_val_kb(m, "CmaTotal:		", totalcma_pages);
+#endif
 	show_val_kb(m, "CmaFree:		",
 			global_zone_page_state(NR_FREE_CMA_PAGES));
 #endif
@@ -686,7 +671,7 @@ static void unisoc_dump_regs(struct pt_regs *regs)
 	}
 	if (!user_mode(regs)) {
 		SEQ_printf(unisoc_sr_seq_buf, "pc : %pS\n", (void *)regs->pc);
-		SEQ_printf(unisoc_sr_seq_buf, "lr : %pS\n", (void *)ptrauth_strip_insn_pac(lr));
+		SEQ_printf(unisoc_sr_seq_buf, "lr : %pS\n", (void *)ptrauth_strip_kernel_insn_pac(lr));
 	} else {
 		SEQ_printf(unisoc_sr_seq_buf, "pc : %016llx\n", regs->pc);
 		SEQ_printf(unisoc_sr_seq_buf, "lr : %016llx\n", lr);
@@ -694,7 +679,7 @@ static void unisoc_dump_regs(struct pt_regs *regs)
 	SEQ_printf(unisoc_sr_seq_buf, "sp : %016llx pstate : %08llx\n", sp, regs->pstate);
 
 	if (system_uses_irq_prio_masking())
-		SEQ_printf(unisoc_sr_seq_buf, "pmr_save: %08llx\n", regs->pmr_save);
+		SEQ_printf(unisoc_sr_seq_buf, "pmr: %08x\n", regs->pmr);
 
 	i = top_reg;
 	while (i >= 0) {
@@ -959,21 +944,6 @@ static void unisoc_update_trace_fmt(void *unused, bool *format_check)
 	*format_check = false;
 }
 
-static void unisoc_buf_size_check(void *unused, unsigned long buffer_size,
-			      bool *size_check)
-{
-	if (!minidump_ftrace_dump) {
-		*size_check = true;
-		return;
-	}
-
-	if (buffer_size > (FTRACE_BUF_SIZE_PER_CPU + PAGE_SIZE)) {
-		pr_err("Skip md ftrace buffer dump for: %#lx\n", buffer_size);
-		minidump_ftrace_dump = false;
-		*size_check = true;
-	}
-}
-
 static void unisoc_dump_trace_buf(void *unused, struct trace_seq *trace_buf, bool *dump_printk)
 {
 	*dump_printk = false;
@@ -998,7 +968,6 @@ static void unisoc_minidump_add_ftrace_section(void)
 
 	register_trace_android_vh_ftrace_oops_enter(unisoc_ftrace_oops_enter, NULL);
 	register_trace_android_vh_ftrace_oops_exit(unisoc_ftrace_oops_exit, NULL);
-	register_trace_android_vh_ftrace_size_check(unisoc_buf_size_check, NULL);
 	register_trace_android_vh_ftrace_format_check(unisoc_update_trace_fmt, NULL);
 	register_trace_android_vh_ftrace_dump_buffer(unisoc_dump_trace_buf, NULL);
 
@@ -1011,7 +980,6 @@ static void unisoc_minidump_release_ftrace_section(void)
 {
 	unregister_trace_android_vh_ftrace_oops_enter(unisoc_ftrace_oops_enter, NULL);
 	unregister_trace_android_vh_ftrace_oops_exit(unisoc_ftrace_oops_exit, NULL);
-	unregister_trace_android_vh_ftrace_size_check(unisoc_buf_size_check, NULL);
 	unregister_trace_android_vh_ftrace_format_check(unisoc_update_trace_fmt, NULL);
 	unregister_trace_android_vh_ftrace_dump_buffer(unisoc_dump_trace_buf, NULL);
 
@@ -1096,6 +1064,6 @@ static void __exit unisoc_dumpinfo_exit(void)
 late_initcall_sync(unisoc_dumpinfo_init);
 module_exit(unisoc_dumpinfo_exit);
 
-MODULE_IMPORT_NS(MINIDUMP);
+MODULE_IMPORT_NS("MINIDUMP");
 MODULE_DESCRIPTION("unisoc dump last kernel information");
 MODULE_LICENSE("GPL");

@@ -35,7 +35,7 @@ static int virtual_thm_get_temp(struct thermal_zone_device *tz_dev, int *temp)
 	int max_temp = INT_MIN;
 	struct thermal_zone_device *tz = NULL;
 	struct real_tz_list *tz_list = NULL;
-	struct virtual_thm_data *thm_data = tz_dev->devdata;
+	struct virtual_thm_data *thm_data = thermal_zone_device_priv(tz_dev);
 	struct device *dev;
 
 	if (!thm_data || !temp)
@@ -45,9 +45,9 @@ static int virtual_thm_get_temp(struct thermal_zone_device *tz_dev, int *temp)
 	for (i = 0; i < thm_data->nr_thm; i++) {
 		tz_list = &thm_data->tz_list[i];
 		tz = tz_list->tz_dev;
-		if (!tz || IS_ERR(tz) || !tz->ops->get_temp)
+		if (!tz || IS_ERR(tz))
 			return -EINVAL;
-		ret = tz->ops->get_temp(tz, &tz_list->temp);
+		ret = thermal_zone_get_temp(tz, &tz_list->temp);
 		if (ret) {
 			dev_err(dev, "fail to get temp\n");
 			return ret;
@@ -185,10 +185,9 @@ static int virtual_thm_probe(struct platform_device *pdev)
 	return 0;
 }
 
-static int virtual_thm_remove(struct platform_device *pdev)
+static void virtual_thm_remove(struct platform_device *pdev)
 {
 	virtual_thm_unregister(pdev);
-	return 0;
 }
 
 static const struct of_device_id virtual_thermal_of_match[] = {

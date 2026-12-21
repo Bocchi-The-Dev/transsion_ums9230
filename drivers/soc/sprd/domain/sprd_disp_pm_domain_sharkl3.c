@@ -138,9 +138,8 @@ err:
 	return -EINVAL;
 }
 
-static int sprd_disp_pm_domain_remove(struct platform_device *pdev)
+static void sprd_disp_pm_domain_remove(struct platform_device *pdev)
 {
-	return 0;
 }
 
 static const struct of_device_id sprd_disp_pm_domain_of_match[] = {

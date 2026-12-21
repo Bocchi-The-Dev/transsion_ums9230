@@ -41,19 +41,21 @@ static int sprd_get_max_temp(struct virt_sensor *vsensor)
 
 	for (; i < vsensor->nsensor; i++) {
 		tz = vsensor->thm_zones[i];
-		if (!tz || IS_ERR(tz) || !tz->ops->get_temp)
+		if (!tz || IS_ERR(tz))
 			continue;
 
-		ret = tz->ops->get_temp(tz, &(vsensor->cur_temp));
+		ret = thermal_zone_get_temp(tz, &(vsensor->cur_temp));
 		max_temp = vsensor->cur_temp > 0 ? max(max_temp, vsensor->cur_temp)
 						 : min(max_temp, vsensor->cur_temp);
 		if (max_temp < ABNORMAL_TEMP)
 			flag = false;
 	}
 
-	if (flag && strcmp(DEF_THMZONE, tz->type)) {
+	if (flag && (!tz || IS_ERR(tz) || strcmp(DEF_THMZONE, thermal_zone_device_type(tz)))) {
 		tz = thermal_zone_get_zone_by_name(DEF_THMZONE);
-		ret = tz->ops->get_temp(tz, &max_temp);
+		if (IS_ERR(tz))
+			return NORMAL_TEMP;
+		ret = thermal_zone_get_temp(tz, &max_temp);
 		if (ret || (max_temp > ABNORMAL_TEMP))
 			max_temp = NORMAL_TEMP;
 	}
@@ -63,7 +65,7 @@ static int sprd_get_max_temp(struct virt_sensor *vsensor)
 static int sprd_read_temp(struct thermal_zone_device *tzd, int *temp)
 {
 	int ret = -EINVAL;
-	struct sprd_thm_zone *vzone = tzd->devdata;
+	struct sprd_thm_zone *vzone = thermal_zone_device_priv(tzd);
 	struct virt_sensor *vsensor = NULL;
 
 	if (!vzone)
@@ -83,8 +85,7 @@ const struct thermal_zone_device_ops virt_thm_ops = {
 
 static int sprd_parse_dt(struct device *dev, struct virt_sensor *vsensor)
 {
-	int i, ret = 0;
-	size_t count;
+	int i, count, ret = 0;
 	struct device_node *np = dev->of_node;
 
 	if (!np) {
@@ -92,10 +93,10 @@ static int sprd_parse_dt(struct device *dev, struct virt_sensor *vsensor)
 		return -EINVAL;
 	}
 
-	count = (size_t)of_property_count_strings(np, "sensor-names");
-	if (count < 0) {
+	count = of_property_count_strings(np, "sensor-names");
+	if (count <= 0) {
 		dev_err(dev, "sensor names not found\n");
-		return count;
+		return count ? count : -EINVAL;
 	}
 
 	vsensor->thm_zones = devm_kmalloc_array(dev, count,
@@ -149,26 +150,25 @@ static int sprd_virt_thm_probe(struct platform_device *pdev)
 	vzone->dev = &pdev->dev;
 	vzone->id = sensor_id;
 	vzone->ops = &virt_thm_ops;
-	strncpy(vzone->name, np->name, sizeof(vzone->name));
-	vzone->therm_dev = thermal_of_zone_register(vzone->dev->of_node, vzone->id,
-						    vzone, &virt_thm_ops);
+	strscpy(vzone->name, np->name, sizeof(vzone->name));
+	vsensor->vzone = vzone;
+	platform_set_drvdata(pdev, vsensor);
+	vzone->therm_dev = devm_thermal_of_zone_register(vzone->dev, vzone->id,
+							 vzone, &virt_thm_ops);
 	if (IS_ERR_OR_NULL(vzone->therm_dev)) {
 		pr_err("Register thermal zone device failed.\n");
 		return PTR_ERR(vzone->therm_dev);
 	};
-	vsensor->vzone = vzone;
-	platform_set_drvdata(pdev, vsensor);
 	dev_info(&pdev->dev, "virt thermal probe success\n");
 	return 0;
 }
 
-static int sprd_thm_remove(struct platform_device *pdev)
+static void sprd_thm_remove(struct platform_device *pdev)
 {
 	struct virt_sensor *vsensor = platform_get_drvdata(pdev);
 	struct sprd_thm_zone *vzone = vsensor->vzone;
 
-	thermal_of_zone_unregister(vzone->therm_dev);
-	return 0;
+	devm_thermal_of_zone_unregister(&pdev->dev, vzone->therm_dev);
 }
 
 static const struct of_device_id virt_thm_of_match[] = {
@@ -187,4 +187,5 @@ static struct platform_driver sprd_virt_thm_driver = {
 };
 
 module_platform_driver(sprd_virt_thm_driver);
+MODULE_DESCRIPTION("Unisoc skin thermal sensor driver");
 MODULE_LICENSE("GPL");

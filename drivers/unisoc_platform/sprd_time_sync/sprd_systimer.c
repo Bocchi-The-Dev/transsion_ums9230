@@ -160,8 +160,7 @@ static int __init sprd_systimer_init(void)
 	cnter_to_boottime.last_systimer_counter = sprd_systimer_read();
 	cnter_to_boottime.last_sysfrt_counter = sprd_sysfrt_read();
 
-	hrtimer_init(&cnt_to_boot_timer, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
-	cnt_to_boot_timer.function = sync_cnter_boottime;
+	hrtimer_setup(&cnt_to_boot_timer, sync_cnter_boottime, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
 	hrtimer_start(&cnt_to_boot_timer, ms_to_ktime(DEFAULT_TIMEVALE_MS), HRTIMER_MODE_REL);
 
 	return 0;

@@ -566,7 +566,7 @@ static int sprd_pmic_wdt_probe(struct platform_device *pdev)
 		dev_err(&pdev->dev, "failed to run pmic_wdt_thread:\n");
 		return PTR_ERR(pmic_wdt->wdt_thread);
 	} else {
-		sched_setscheduler(pmic_wdt->wdt_thread, SCHED_FIFO, &param);
+		sched_set_fifo(pmic_wdt->wdt_thread);
 	}
 
 	pmic_wdt->wdten = sprd_pmic_wdt_en("wdten");
@@ -613,7 +613,7 @@ out:
 	return ret;
 }
 
-static int sprd_pmic_wdt_remove(struct platform_device *pdev)
+static void sprd_pmic_wdt_remove(struct platform_device *pdev)
 {
 	struct sprd_pmic_wdt *pmic_wdt = dev_get_drvdata(&pdev->dev);
 	int rval;
@@ -621,7 +621,7 @@ static int sprd_pmic_wdt_remove(struct platform_device *pdev)
 	rval = sbuf_unregister_notifier(SIPC_ID_PM_SYS, SMSG_CH_TTY, 0);
 	if (rval) {
 		dev_err(&pdev->dev, "sbuf unregitster notifier failed rval = %d\n", rval);
-		return rval;
+		return;
 	}
 
 	kthread_flush_worker(&pmic_wdt->wdt_kworker);
@@ -632,8 +632,6 @@ static int sprd_pmic_wdt_remove(struct platform_device *pdev)
 		kthread_stop(pmic_wdt->feed_task);
 		pmic_wdt->feed_task = NULL;
 	}
-
-	return 0;
 }
 
 static const struct of_device_id sprd_pmic_wdt_of_match[] = {
@@ -645,6 +643,7 @@ static const struct of_device_id sprd_pmic_wdt_of_match[] = {
 	{.compatible = "sprd,uip8520-wdt", .data = &uip8520_data},
 	{}
 };
+MODULE_DEVICE_TABLE(of, sprd_pmic_wdt_of_match);
 
 static struct platform_driver sprd_pmic_wdt_driver = {
 	.probe = sprd_pmic_wdt_probe,

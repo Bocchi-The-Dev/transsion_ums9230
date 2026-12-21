@@ -87,8 +87,8 @@ static void sprd_wdf_hrtimer_enable(unsigned int cpu)
 {
 	struct hrtimer *hrtimer = this_cpu_ptr(&sprd_wdt_hrtimer);
 
-	hrtimer_init(hrtimer, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
-	hrtimer->function = sprd_wdt_timer_func;
+	hrtimer_setup(hrtimer, sprd_wdt_timer_func, CLOCK_MONOTONIC,
+		      HRTIMER_MODE_REL);
 	hrtimer_start(hrtimer, ms_to_ktime(g_interval),
 		      HRTIMER_MODE_REL_PINNED);
 }

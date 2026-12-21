@@ -21,6 +21,7 @@
 #include <linux/scatterlist.h>
 #include <linux/swap.h>
 #include <linux/types.h>
+#include <linux/of.h>
 #include <linux/of_device.h>
 #include <linux/platform_device.h>
 
@@ -545,7 +546,6 @@ static const struct file_operations wp_fileops = {
 	.release = mmc_wp_chrdev_release,
 	.open = mmc_wp_chrdev_open,
 	.owner = THIS_MODULE,
-	.llseek = no_llseek,
 	.unlocked_ioctl = mmc_wp_ioctl,
 #ifdef CONFIG_COMPAT
 	.compat_ioctl = mmc_wp_ioctl_compat,

@@ -262,9 +262,9 @@ static void sdhci_sprd_mod_timer(struct sdhci_host *host, struct mmc_request *mr
 static void sdhci_sprd_del_timer(struct sdhci_host *host, struct mmc_request *mrq)
 {
 	if (sdhci_sprd_data_line_cmd(mrq->cmd))
-		del_timer(&host->data_timer);
+		timer_delete(&host->data_timer);
 	else
-		del_timer(&host->timer);
+		timer_delete(&host->timer);
 
 	if (sdhci_sprd_mmc_debug_judge() && HOST_IS_EMMC_TYPE(host->mmc) &&
 		sdhci_sprd_data_line_cmd(mrq->cmd))
@@ -479,12 +479,12 @@ static int sdhci_sprd_pre_dma_transfer(struct sdhci_host *host,
 static char *sdhci_sprd_kmap_atomic(struct scatterlist *sg, unsigned long *flags)
 {
 	local_irq_save(*flags);
-	return kmap_atomic(sg_page(sg)) + sg->offset;
+	return kmap_local_page(sg_page(sg)) + sg->offset;
 }
 
 static void sdhci_sprd_kunmap_atomic(void *buffer, unsigned long *flags)
 {
-	kunmap_atomic(buffer);
+	kunmap_local(buffer);
 	local_irq_restore(*flags);
 }
 

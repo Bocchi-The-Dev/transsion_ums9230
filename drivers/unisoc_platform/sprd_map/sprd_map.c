@@ -191,11 +191,10 @@ static int map_user_probe(struct platform_device *pdev)
 	return ret;
 }
 
-static int map_user_remove(struct platform_device *pdev)
+static void map_user_remove(struct platform_device *pdev)
 {
 	misc_deregister(&map_user_dev);
 	pr_debug("%s Success!\n", __func__);
-	return 0;
 }
 
 static const struct of_device_id of_match_table_map[] = {

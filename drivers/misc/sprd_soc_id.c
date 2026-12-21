@@ -5,6 +5,7 @@
 #include <linux/err.h>
 #include <linux/mfd/syscon.h>
 #include <linux/module.h>
+#include <linux/of.h>
 #include <linux/of_device.h>
 #include <linux/platform_device.h>
 #include <linux/proc_fs.h>
@@ -153,12 +154,10 @@ static int sprd_soc_id_probe(struct platform_device *pdev)
 	return sprd_create_socid_node();
 }
 
-static int sprd_soc_id_remove(struct platform_device *pdev)
+static void sprd_soc_id_remove(struct platform_device *pdev)
 {
 	remove_proc_entry("socid_inf", socid_base);
 	remove_proc_entry("socid", NULL);
-
-	return 0;
 }
 
 static const struct of_device_id sprd_soc_id_of_match[] = {

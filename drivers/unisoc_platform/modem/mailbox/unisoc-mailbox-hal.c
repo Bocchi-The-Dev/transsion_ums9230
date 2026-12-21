@@ -7,6 +7,7 @@
 #include <linux/cpu_pm.h>
 #include <linux/cdev.h>
 #include <linux/mfd/syscon.h>
+#include <linux/of.h>
 #include <linux/regmap.h>
 #include <linux/kthread.h>
 #include <linux/slab.h>
@@ -90,7 +91,7 @@ static int sprd_mbox_debug(void)
 		pr_err("Failed to add mbox cdev\n");
 		goto free_devno;
 	}
-	mbox_class = class_create(THIS_MODULE, "mbox");
+	mbox_class = class_create("mbox");
 	if (IS_ERR(mbox_class)) {
 		rval = PTR_ERR(mbox_class);
 		pr_err("Failed to create mbox class\n");

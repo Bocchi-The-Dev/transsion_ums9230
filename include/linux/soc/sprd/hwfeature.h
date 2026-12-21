@@ -24,7 +24,7 @@ static inline void sprd_kproperty_get(const char *key, char *value, const char *
 	if (default_value == NULL)
 		default_value = HWFEATURE_KPROPERTY_DEFAULT_VALUE;
 
-	strlcpy(value, default_value, HWFEATURE_STR_SIZE_LIMIT);
+	strscpy(value, default_value, HWFEATURE_STR_SIZE_LIMIT);
 }
 #endif
 

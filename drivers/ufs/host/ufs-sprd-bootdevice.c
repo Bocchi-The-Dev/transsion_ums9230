@@ -6,6 +6,7 @@
  */
 
 #include <linux/proc_fs.h>
+#include <linux/seq_file.h>
 
 #include <ufs/ufs.h>
 #include <ufs/ufshcd.h>

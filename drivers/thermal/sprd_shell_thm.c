@@ -85,20 +85,20 @@ static int sprd_get_temp(struct shell_sensor *psensor, int *temp)
 
 	for (; i < psensor->nsensor; i++) {
 		tz = psensor->thm_zones[i];
-		if (!tz || IS_ERR(tz) || !tz->ops->get_temp) {
+		if (!tz || IS_ERR(tz)) {
 			pr_err("get thermal zone failed %d\n", i);
 			return -ENODEV;
 		}
 
 		do {
-			ret = tz->ops->get_temp(tz, &(psensor->hty_temp[i][index]));
+			ret = thermal_zone_get_temp(tz, &(psensor->hty_temp[i][index]));
 			if (!ret && (psensor->hty_temp[i][index] < ABNORMAL_TEMP))
 				break;
 			k++;
 		} while (k < RD_TEMP_IDX);
 
 		if (k == RD_TEMP_IDX) {
-			pr_err("get thermal %s temp failed\n", tz->type);
+			pr_err("get thermal %s temp failed\n", thermal_zone_device_type(tz));
 			goto out1;
 		}
 		if (!psensor->init_flag) {
@@ -121,9 +121,14 @@ static int sprd_get_temp(struct shell_sensor *psensor, int *temp)
 	goto out2;
 out1:
 	tz = thermal_zone_get_zone_by_name(DEF_THMZONE);
-	ret = tz->ops->get_temp(tz, temp);
+	if (IS_ERR(tz)) {
+		pr_err("get %s zone fail\n", DEF_THMZONE);
+		*temp = ABNORMAL_TEMP;
+		return PTR_ERR(tz);
+	}
+	ret = thermal_zone_get_temp(tz, temp);
 	if (ret || (*temp > ABNORMAL_TEMP)) {
-		pr_err("get %s temp fail\n", tz->type);
+		pr_err("get %s temp fail\n", thermal_zone_device_type(tz));
 		*temp = ABNORMAL_TEMP;
 		return ret;
 	}
@@ -140,12 +145,14 @@ out2:
 static int sprd_temp_sensor_read(struct thermal_zone_device *tz, int *temp)
 {
 	int ret = -EINVAL;
-	struct sprd_thermal_zone *pzone = tz->devdata;
+	struct sprd_thermal_zone *pzone = thermal_zone_device_priv(tz);
 	struct shell_sensor *psensor = NULL;
 
+	if (!pzone)
+		return ret;
 	psensor = (struct shell_sensor *)dev_get_drvdata(pzone->dev);
 
-	if (!psensor || !pzone || !temp)
+	if (!psensor || !temp)
 		return ret;
 	*temp = psensor->cur_temp;
 	pr_debug("shell_sensor_id:%d, temp:%d\n", pzone->id, *temp);
@@ -325,10 +332,10 @@ static int sprd_shell_thm_suspend(struct platform_device *pdev, pm_message_t
 	return 0;
 }
 
-int sprd_thm_init(struct sprd_thermal_zone *pzone)
+static int sprd_thm_init(struct sprd_thermal_zone *pzone)
 {
-	pzone->therm_dev = thermal_of_zone_register(pzone->dev->of_node, pzone->id,
-						    pzone, &sprd_shell_thm_ops);
+	pzone->therm_dev = devm_thermal_of_zone_register(pzone->dev, pzone->id,
+							 pzone, &sprd_shell_thm_ops);
 
 	if (IS_ERR_OR_NULL(pzone->therm_dev)) {
 		pr_err("Register thermal zone device failed.\n");
@@ -384,6 +391,9 @@ static int sprd_shell_thm_probe(struct platform_device *pdev)
 	pzone->ops = &sprd_shell_thm_ops;
 	strscpy(pzone->name, np->name, sizeof(pzone->name));
 
+	psensor->pzone = pzone;
+	platform_set_drvdata(pdev, psensor);
+
 	ret = sprd_thm_init(pzone);
 	if (ret < 0) {
 		dev_err(&pdev->dev,
@@ -391,22 +401,19 @@ static int sprd_shell_thm_probe(struct platform_device *pdev)
 		return ret;
 	}
 
-	psensor->pzone = pzone;
-	platform_set_drvdata(pdev, psensor);
 	mod_delayed_work(system_freezable_power_efficient_wq,
 			 &psensor->read_temp_work, msecs_to_jiffies(PERIOD));
 	dev_info(&pdev->dev, "sprd_shell_thermal probe success\n");
 	return 0;
 }
 
-static int sprd_shell_thm_remove(struct platform_device *pdev)
+static void sprd_shell_thm_remove(struct platform_device *pdev)
 {
 	struct shell_sensor *psensor = platform_get_drvdata(pdev);
 	struct sprd_thermal_zone *pzone = psensor->pzone;
 
 	cancel_delayed_work_sync(&psensor->read_temp_work);
-	thermal_of_zone_unregister(pzone->therm_dev);
-	return 0;
+	devm_thermal_of_zone_unregister(&pdev->dev, pzone->therm_dev);
 }
 
 static const struct of_device_id shell_thermal_of_match[] = {

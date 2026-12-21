@@ -495,6 +495,25 @@ config SPRD_THERMAL
 	  Support for the Spreadtrum thermal sensor driver in the Linux thermal
 	  framework.
 
+config SPRD_SHELL_THERMAL
+	tristate "sprd shell thermal"
+	depends on THERMAL
+	help
+	  This driver belongs to thermal module, used to monitor virtual shell's temperature.
+
+config SPRD_VIRT_THERMAL
+	tristate "sprd get max temp Support"
+	depends on THERMAL
+	help
+	  Say Y here to enable support for get max temp driver.
+
+config SC27XX_TSENSOR_THERMAL
+	tristate "Spreadtrum SC27xx Tsensor Thermal Support"
+	depends on MFD_SC27XX_PMIC || COMPILE_TEST
+	help
+	  This is a simple driver to get sc27xx chip osc temperature
+	  and external crystal temperature.
+
 config KHADAS_MCU_FAN_THERMAL
 	tristate "Khadas MCU controller FAN cooling support"
 	depends on OF

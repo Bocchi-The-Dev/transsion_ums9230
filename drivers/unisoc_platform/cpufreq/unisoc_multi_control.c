@@ -315,6 +315,7 @@ static void trace_cpufreq_target(void *data, struct cpufreq_policy *policy,
 			if (unlikely(policy->freq_table_sorted == CPUFREQ_TABLE_UNSORTED)) {
 				pr_info("%s: freq table unsorted\n", __func__);
 				idx = cpufreq_table_index_unsorted(policy, sprd_mc->scaling_fixed_freq,
+									policy->min, policy->max,
 									CPUFREQ_RELATION_L);
 			} else {
 
@@ -340,6 +341,7 @@ static void trace_cpufreq_target(void *data, struct cpufreq_policy *policy,
 			if (unlikely(policy->freq_table_sorted == CPUFREQ_TABLE_UNSORTED)) {
 				pr_info("%s: freq table unsorted\n", __func__);
 				idx = cpufreq_table_index_unsorted(policy, *target_freq,
+									policy->min, policy->max,
 									CPUFREQ_RELATION_L);
 			} else {
 

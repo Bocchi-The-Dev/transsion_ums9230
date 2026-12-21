@@ -9,6 +9,7 @@
 #include <linux/jiffies.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
+#include <linux/of.h>
 #include <linux/of_device.h>
 #include <linux/platform_device.h>
 #include <linux/sipc.h>
@@ -688,7 +689,7 @@ exit:
 	return err;
 }
 
-static int cp_dvfs_remove(struct platform_device *pdev)
+static void cp_dvfs_remove(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
 
@@ -696,7 +697,6 @@ static int cp_dvfs_remove(struct platform_device *pdev)
 	/* There is no need to call devm_free,
 	 * memory alloced through devm_kzalloc will free automatically.
 	 */
-	return 0;
 }
 
 static const struct of_device_id cp_dvfs_match[] = {

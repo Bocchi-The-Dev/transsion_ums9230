@@ -31,6 +31,7 @@
 #include <linux/kthread.h>
 #include <linux/module.h>
 #include <linux/netdevice.h>
+#include <linux/of.h>
 #include <linux/of_device.h>
 #include <linux/platform_device.h>
 #include <linux/sched.h>
@@ -453,7 +454,7 @@ static void seth_rx_handler(void *data)
 
 static void seth_rx_timer_handler(struct timer_list *t)
 {
-	struct seth *seth = from_timer(seth, t, rx_timer);
+	struct seth *seth = timer_container_of(seth, t, rx_timer);
 
 	seth_rx_handler((void *)seth);
 }
@@ -484,7 +485,7 @@ static void seth_handler(int event, void *data)
 		seth_tx_pre_handler(seth);
 		break;
 	case SBLOCK_NOTIFY_RECV:
-		del_timer(&seth->rx_timer);
+		timer_delete(&seth->rx_timer);
 		seth_rx_handler(seth);
 		break;
 	case SBLOCK_NOTIFY_STATUS:
@@ -602,7 +603,7 @@ static void seth_tx_flush(struct timer_list *t)
 {
 	int ret;
 	u32 cnt;
-	struct seth *seth = from_timer(seth, t, tx_timer);
+	struct seth *seth = timer_container_of(seth, t, tx_timer);
 	struct seth_init_data *pdata = seth->pdata;
 
 	cnt = (u32)atomic_read(&seth->txpending);
@@ -731,7 +732,7 @@ static netdev_tx_t seth_start_xmit(struct sk_buff *skb, struct net_device *dev)
 	}
 
 	if ((atomic_read(&seth->txpending) >= SETH_TX_WEIGHT) || nodelay) {
-		del_timer(&seth->tx_timer);
+		timer_delete(&seth->tx_timer);
 		seth_tx_flush(&seth->tx_timer);
 		dev_dbg(&dev->dev, "%s:at once\n", __func__);
 	} else if (atomic_read(&seth->txpending) == 1) {
@@ -1096,21 +1097,20 @@ out:
 }
 
 /* Cleanup Ethernet device driver. */
-static int seth_remove(struct platform_device *pdev)
+static void seth_remove(struct platform_device *pdev)
 {
 	struct seth *seth = platform_get_drvdata(pdev);
 	struct seth_init_data *pdata = seth->pdata;
 
 	sysfs_remove_groups(&pdev->dev.kobj, seth_ctrl_groups);
 	netif_napi_del(&seth->napi);
-	del_timer_sync(&seth->rx_timer);
-	del_timer_sync(&seth->tx_timer);
+	timer_delete_sync(&seth->rx_timer);
+	timer_delete_sync(&seth->tx_timer);
 	SBLOCK_DESTROY(pdata->dst, pdata->channel);
 	unregister_netdev(seth->netdev);
 	free_netdev(seth->netdev);
 	smsg_callback_unregister(pdata->dst, pdata->channel);
 	platform_set_drvdata(pdev, NULL);
-	return 0;
 }
 
 static const struct of_device_id seth_match_table[] = {

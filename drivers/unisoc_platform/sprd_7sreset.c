@@ -486,13 +486,11 @@ static int sprd_7sreset_probe(struct platform_device *pdev)
 	return 0;
 }
 
-static int sprd_7sreset_remove(struct platform_device *pdev)
+static void sprd_7sreset_remove(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
 
 	sysfs_remove_groups(&dev->kobj, sprd7sreset_groups);
-
-	return 0;
 }
 
 static struct platform_driver sprd_7sreset_drv = {

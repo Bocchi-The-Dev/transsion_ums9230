@@ -166,10 +166,9 @@ static int trusty_tui_probe(struct platform_device *pdev)
 	return result;
 }
 
-static int trusty_tui_remove(struct platform_device *pdev)
+static void trusty_tui_remove(struct platform_device *pdev)
 {
 	misc_deregister(&tui_dev);
-	return 0;
 }
 
 static const struct of_device_id trusty_tui_of_match[] = {

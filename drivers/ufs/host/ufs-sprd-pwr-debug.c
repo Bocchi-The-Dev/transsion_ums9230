@@ -8,6 +8,7 @@
 
 #include <ufs/ufshcd.h>
 #include "../core/ufshcd-priv.h"
+#include "ufs-sprd-pwr-debug.h"
 
 struct ufs_pa_layer_attr pwr_now_raw_pre;
 struct ufs_pa_layer_attr pwr_now_raw_post;

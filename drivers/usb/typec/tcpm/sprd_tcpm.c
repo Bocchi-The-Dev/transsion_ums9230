@@ -5520,12 +5520,6 @@ static int sprd_tcpm_psy_prop_writeable(struct power_supply *psy,
 	}
 }
 
-static enum power_supply_usb_type sprd_tcpm_psy_usb_types[] = {
-	POWER_SUPPLY_USB_TYPE_C,
-	POWER_SUPPLY_USB_TYPE_PD,
-	POWER_SUPPLY_USB_TYPE_PD_PPS,
-};
-
 static const char *tcpm_psy_name_prefix = "sprd-tcpm-source-psy-";
 
 static int devm_sprd_tcpm_psy_register(struct sprd_tcpm_port *port)
@@ -5546,8 +5540,9 @@ static int devm_sprd_tcpm_psy_register(struct sprd_tcpm_port *port)
 		 port_dev_name);
 	port->psy_desc.name = psy_name;
 	port->psy_desc.type = POWER_SUPPLY_TYPE_UNKNOWN;
-	port->psy_desc.usb_types = sprd_tcpm_psy_usb_types;
-	port->psy_desc.num_usb_types = ARRAY_SIZE(sprd_tcpm_psy_usb_types);
+	port->psy_desc.usb_types = BIT(POWER_SUPPLY_USB_TYPE_C) |
+				   BIT(POWER_SUPPLY_USB_TYPE_PD) |
+				   BIT(POWER_SUPPLY_USB_TYPE_PD_PPS);
 	port->psy_desc.properties = sprd_tcpm_psy_props;
 	port->psy_desc.num_properties = ARRAY_SIZE(sprd_tcpm_psy_props);
 	port->psy_desc.get_property = sprd_tcpm_psy_get_prop;
@@ -5729,10 +5724,10 @@ struct sprd_tcpm_port *sprd_tcpm_register_port(struct device *dev, struct tcpc_d
 	kthread_init_work(&port->state_machine, sprd_tcpm_state_machine_work);
 	kthread_init_work(&port->vdm_state_machine, sprd_vdm_state_machine_work);
 	kthread_init_work(&port->event_work, sprd_tcpm_pd_event_handler);
-	hrtimer_init(&port->state_machine_timer, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
-	port->state_machine_timer.function = sprd_tcpm_state_machine_timer_handler;
-	hrtimer_init(&port->vdm_state_machine_timer, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
-	port->vdm_state_machine_timer.function = sprd_tcpm_vdm_state_machine_timer_handler;
+	hrtimer_setup(&port->state_machine_timer, sprd_tcpm_state_machine_timer_handler,
+		      CLOCK_MONOTONIC, HRTIMER_MODE_REL);
+	hrtimer_setup(&port->vdm_state_machine_timer, sprd_tcpm_vdm_state_machine_timer_handler,
+		      CLOCK_MONOTONIC, HRTIMER_MODE_REL);
 	INIT_DELAYED_WORK(&port->dp_work, sprd_tcpm_dp_vdm_work);
 
 	spin_lock_init(&port->pd_event_lock);
@@ -5743,8 +5738,7 @@ struct sprd_tcpm_port *sprd_tcpm_register_port(struct device *dev, struct tcpc_d
 	init_completion(&port->pps_complete);
 	sprd_tcpm_debugfs_init(port);
 
-	port->pd_source_ws = wakeup_source_create("pd_source_wakelock");
-	wakeup_source_add(port->pd_source_ws);
+	port->pd_source_ws = wakeup_source_register(port->dev, "pd_source_wakelock");
 
 	port->fixed_pd_voltage = 0;
 	err = sprd_tcpm_fw_get_caps(port, tcpc->fwnode);
@@ -5827,7 +5821,7 @@ out_destroy_wq:
 	kthread_stop(port->tcpm_event_task);
 	kthread_flush_worker(&port->log_kworker);
 	kthread_stop(port->log_task);
-	wakeup_source_remove(port->pd_source_ws);
+	wakeup_source_unregister(port->pd_source_ws);
 	return ERR_PTR(err);
 }
 EXPORT_SYMBOL_GPL(sprd_tcpm_register_port);
@@ -5851,8 +5845,9 @@ void sprd_tcpm_unregister_port(struct sprd_tcpm_port *port)
 	sprd_tcpm_debugfs_exit(port);
 	kthread_flush_worker(&port->log_kworker);
 	kthread_stop(port->log_task);
-	wakeup_source_remove(port->pd_source_ws);
+	wakeup_source_unregister(port->pd_source_ws);
 }
 EXPORT_SYMBOL_GPL(sprd_tcpm_unregister_port);
 
+MODULE_DESCRIPTION("Spreadtrum USB Type-C Port Manager");
 MODULE_LICENSE("GPL");

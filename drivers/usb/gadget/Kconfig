@@ -533,6 +533,8 @@ config ANDROID_USB_CONFIGFS_F_ACC
 	  userspace application should handle their traffic. This function
 	  enables the data exchange with usersapce.
 
+source "drivers/usb/gadget/function/Kconfig"
+
 source "drivers/usb/gadget/legacy/Kconfig"
 
 endif # USB_GADGET

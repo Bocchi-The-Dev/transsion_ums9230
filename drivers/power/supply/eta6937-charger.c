@@ -1137,7 +1137,7 @@ static int eta6937_charger_detect_device(struct eta6937_charger_info *info)
 	return ret;
 }
 
-static int eta6937_charger_probe(struct i2c_client *client, const struct i2c_device_id *id)
+static int eta6937_charger_probe(struct i2c_client *client)
 {
 	struct i2c_adapter *adapter = to_i2c_adapter(client->dev.parent);
 	struct device *dev = &client->dev;
@@ -1250,7 +1250,7 @@ static int eta6937_charger_probe(struct i2c_client *client, const struct i2c_dev
 	}
 
 	charger_cfg.drv_data = info;
-	charger_cfg.of_node = dev->of_node;
+	charger_cfg.fwnode = dev_fwnode(dev);
 	info->psy_usb = devm_power_supply_register(dev,
 						   info->is_slave ?
 						   &eta6937_slave_charger_desc :
