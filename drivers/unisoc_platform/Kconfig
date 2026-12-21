@@ -1,0 +1,57 @@
+# SPDX-License-Identifier: GPL-2.0
+menu "Unisoc SOC drivers"
+
+config SPRD_PMIC_SMPL
+	tristate "Spreadtrum PMIC SMPL driver"
+	depends on MFD_SC27XX_PMIC || MFD_UMP96XX_PMIC || COMPILE_TEST
+	help
+	  Say Y here to enable smpl module.
+
+config SPRD_PMIC_SYSCON
+	tristate "Unisoc PMIC global driver"
+	depends on MFD_SC27XX_PMIC || MFD_UMP96XX_PMIC || COMPILE_TEST
+	help
+	  Enable this configuration option to enable pmic global driver.
+
+config SPRD_UNISOC_MANUFACTURER_MODULE
+	tristate "Spread unisoc manufacturer module driver"
+	depends on ARCH_SPRD || COMPILE_TEST
+	help
+	  Say Y here to enable unisoc manufacturer module.
+
+config UNISOC_7SRESET
+	tristate "Unisoc PMIC 7s reset driver"
+	depends on ARCH_SPRD || COMPILE_TEST
+	help
+	  This driver support for 7Sreset of PMIC(2731,2730)
+
+config SPRD_SKYNET
+	bool "SPRD Skynet"
+	default n
+	help
+	  This option is debug flag for skynet version.
+
+# NOTE: Keep order __alphabetically__ PLEASE!! #
+
+source "drivers/unisoc_platform/autotest/Kconfig"
+source "drivers/unisoc_platform/binder/Kconfig"
+source "drivers/unisoc_platform/cpufreq/Kconfig"
+source "drivers/unisoc_platform/debug_log/Kconfig"
+source "drivers/unisoc_platform/hang_debug/Kconfig"
+source "drivers/unisoc_platform/iommu/Kconfig"
+source "drivers/unisoc_platform/kts_sync/Kconfig"
+source "drivers/unisoc_platform/mm/Kconfig"
+source "drivers/unisoc_platform/modem/Kconfig"
+source "drivers/unisoc_platform/net/Kconfig"
+source "drivers/unisoc_platform/power/Kconfig"
+source "drivers/unisoc_platform/pub/Kconfig"
+source "drivers/unisoc_platform/shutdown_detect/Kconfig"
+source "drivers/unisoc_platform/sprd_bcl/Kconfig"
+source "drivers/unisoc_platform/sprd_freq_limit/Kconfig"
+source "drivers/unisoc_platform/sprd_map/Kconfig"
+source "drivers/unisoc_platform/sprd_time_sync/Kconfig"
+source "drivers/unisoc_platform/sysdump/Kconfig"
+source "drivers/unisoc_platform/thermal/Kconfig"
+source "drivers/unisoc_platform/usbpinmux/Kconfig"
+
+endmenu

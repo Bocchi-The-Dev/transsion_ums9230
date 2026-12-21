@@ -1,0 +1,24 @@
+# SPDX-License-Identifier: GPL-2.0-only
+menu "DEBUG_LOG modules"
+
+config SPRD_MODEM_DEBUG
+	tristate "Spreadtrum SoC Modem Debug Log Driver"
+	default n
+	help
+	  Spreadtrum modem debug log is a module that
+	  just for modem engineers to catch modem debug
+	  logs through MIPI D-PHY interface.
+
+config SPRD_MIPI_LOG_R5P1
+	tristate "Spreadtrum SoC Modem Debug Log Driver_R5P1"
+	help
+	  Just for sprd D-PHY that support SerDes R5P1 and CSI_DSI TWPLL
+	  Say Y here to support R5P1 MIPI LOG support.
+
+config SPRD_MIPI_SWITCH
+	tristate "Spreadtrum SoC Modem Debug Log MIPI_SWITCH"
+	help
+	  Just for sprd MIPI SWITCH
+	  Say Y here to support MIPI SWITCH.
+
+endmenu

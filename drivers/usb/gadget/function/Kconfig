@@ -1,0 +1,46 @@
+# SPDX-License-Identifier: GPL-2.0
+
+config USB_F_VSERIAL
+	tristate
+
+config SPRD_USB_U_ETHER
+	tristate
+
+config SPRD_USB_F_RNDIS
+	tristate
+
+config SPRD_USB_U_SERIAL
+	tristate
+
+config SPRD_USB_F_SERIAL
+	tristate
+
+config USB_F_VSERIAL_BYPASS_USER
+	tristate "vser write bypass user"
+	help
+	  The function allows vser write in kernel.
+
+config SPRD_USB_CONFIGFS_SERIAL
+	tristate "Sprd Serial"
+	depends on USB_CONFIGFS
+	depends on TTY
+	select SPRD_USB_U_SERIAL
+	select SPRD_USB_F_SERIAL
+	help
+	  The function talks to the Linux-USB sprd serial driver.
+
+config USB_CONFIGFS_F_VSERIAL
+	tristate "Vendor Serial"
+	depends on USB_CONFIGFS
+	select USB_F_VSERIAL
+	help
+	  USB gadget vendor serial support for sprd modem log.
+
+config SPRD_USB_CONFIGFS_RNDIS
+	tristate "Vendor Rndis"
+	depends on USB_CONFIGFS
+	depends on NET
+	select SPRD_USB_U_ETHER
+	select SPRD_USB_F_RNDIS
+	help
+	  USB gadget vendor rndis support.

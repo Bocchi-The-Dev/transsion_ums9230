@@ -1,0 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0-only
+
+source "drivers/unisoc_platform/net/ims_bridge/Kconfig"
+source "drivers/unisoc_platform/net/seth/Kconfig"
