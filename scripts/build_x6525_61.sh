@@ -121,6 +121,7 @@ scripts/config --file "$OUT_DIR/.config" \
   -d TRIM_UNUSED_KSYMS \
   -d MODULE_SIG_FORCE \
   -d MODULE_SIG_ALL \
+  -d MODULE_SIG_PROTECT \
   -d DEBUG_INFO_BTF \
   -e PSTORE \
   -e PSTORE_RAM \
@@ -432,7 +433,7 @@ assert "-dirty" not in vm_str and "+" not in vm_str, f"Unclean module vermagic: 
 vb_seeds = [
     "sysdump", "unisoc_mm_emem", "unisoc_mm_reclaim",
     "sprd_wdt_fiq", "sprd_sip_svc", "sprd_systimer", "sprd_time_sync", "sprd_time_sync_cp",
-    "clk-sprd", "ums9230-clk",
+    "clk-sprd", "ums9230-clk", "sprd_trng",
     "spi-sprd-adi", "sprd-pmic-spi", "sprd-sc27xx-spi", "rtc-sc27xx",
     "sc2730-regulator", "sprd_soc_id", "rpmb", "sprd_hwspinlock",
     "nvmem-sc27xx-efuse", "nvmem_sprd_cache_efuse", "nvmem_sprd_efuse",
@@ -725,6 +726,7 @@ m2_vb_required = (
     "sprd-dmabuf.ko", "sprd-gsp.ko", "sprd-drm.ko", "unisoc_mm_reclaim.ko",
     "musb_sprd.ko", "omnivision_tcm-modules.ko", "novatek_nt36528_spi_ts.ko",
     "focaltech_touch-modules.ko", "chipone_icnl9916.ko", "thermal-generic-adc.ko",
+    "sprd_trng.ko",
 )
 for req in m2_vb_required:
     assert req in vb_set, f"CRITICAL: M2 module {req} missing from vendor_boot!"
@@ -742,8 +744,8 @@ m2_vd_required = (
     "mali_kbase.ko", "sprd_thermal.ko", "sprd_thermal_ctl.ko",
     # Universal Fingerprint (Goodix + Silead + Microarray)
     "goodix_fp.ko", "silead_fp.ko", "microarray_fp.ko",
-    # In-Tree Sensorhub & IMS Bridge
-    "sensorhub.ko", "ims_bridge.ko", "ims_bridge_t.ko",
+    # In-Tree Sensorhub & IMS Bridge (ims_bridge_t is Orca-only)
+    "sensorhub.ko", "ims_bridge.ko",
     # WCN / Wi-Fi / BT / FM / GNSS (cfg80211 + 7 external WCN mods)
     "cfg80211.ko", "unisoc_wcn_bsp.ko", "sprd_wlan_combo.ko",
     "sprdbt_tty.ko", "sprd_fm.ko",

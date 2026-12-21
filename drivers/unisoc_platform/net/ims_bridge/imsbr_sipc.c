@@ -33,6 +33,7 @@
  * -- I hope that this ugly codes will be abandoned one day :(
  */
 static unsigned int volte_video_apsk __read_mostly = 1;
+static atomic_t imsbr_exiting = ATOMIC_INIT(0);
 
 int imsbr_notify_ltevideo_apsk(void)
 {
@@ -232,6 +233,8 @@ static int imsbr_kthread(void *arg)
 
 	set_user_nice(current, -20);
 	wait_for_completion_interruptible(&sipc->peer_comp);
+	if (kthread_should_stop())
+		return 0;
 	pr_info("%s is ok, kthread run!\n", sipc->desc);
 
 	if (sipc->pre_hook) {
@@ -276,6 +279,8 @@ static int imsbr_sipc_query_to_register(struct imsbr_sipc *sipc)
 
 	init_completion(&sipc->peer_comp);
 again:
+	if (atomic_read(&imsbr_exiting))
+		return -ESHUTDOWN;
 	err = sblock_query(sipc->dst, sipc->channel);
 	if (err) {
 		if (++try > 300) {
@@ -283,7 +288,10 @@ again:
 			       sipc->dst, sipc->channel, try, err);
 			return err;
 		}
-		msleep(1000);
+		msleep(100);
+		if (atomic_read(&imsbr_exiting))
+			return -ESHUTDOWN;
+		msleep(900);
 		goto again;
 	}
 
@@ -312,8 +320,11 @@ fail:
 
 static void imsbr_sipc_destroy(struct imsbr_sipc *sipc)
 {
-	if (sipc->task)
+	if (sipc->task) {
+		complete_all(&sipc->peer_comp);
 		kthread_stop(sipc->task);
+		sipc->task = NULL;
+	}
 
 	sblock_destroy(sipc->dst, sipc->channel);
 }
@@ -342,6 +353,7 @@ static void imsbr_sipc_init_work(struct work_struct *wk)
 
 int __init imsbr_sipc_init(void)
 {
+	atomic_set(&imsbr_exiting, 0);
 	INIT_WORK(&imsbr_data.initwork, imsbr_sipc_init_work);
 	INIT_WORK(&imsbr_ctrl.initwork, imsbr_sipc_init_work);
 	schedule_work(&imsbr_data.initwork);
@@ -352,6 +364,9 @@ int __init imsbr_sipc_init(void)
 
 void imsbr_sipc_exit(void)
 {
+	atomic_set(&imsbr_exiting, 1);
+	cancel_work_sync(&imsbr_ctrl.initwork);
+	cancel_work_sync(&imsbr_data.initwork);
 	imsbr_sipc_destroy(&imsbr_ctrl);
 	imsbr_sipc_destroy(&imsbr_data);
 }

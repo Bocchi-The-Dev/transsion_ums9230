@@ -967,15 +967,15 @@ static int imsbr_init_proc(struct net *net)
 {
 	if (!proc_create_net("imsbr_flow", 0444, net->proc_net,
 			     &imsbr_flow_seq_ops,
-			     sizeof(struct seq_net_private))) {
+			     sizeof(struct imsbr_flow_iter))) {
 		pr_err("proc create imsbr_flow fail!\n");
 		goto err_flow;
 	}
 
 	if (!proc_create_net("imsbr_stat", 0444, net->proc_net,
 			     &imsbr_stat_ops,
-			     sizeof(struct seq_net_private))) {
-		pr_err("proc create imsbr_flow fail!\n");
+			     sizeof(struct imsbr_flow_iter))) {
+		pr_err("proc create imsbr_stat fail!\n");
 		goto err_stat;
 	}
 

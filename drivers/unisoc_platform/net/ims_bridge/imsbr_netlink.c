@@ -570,6 +570,7 @@ static struct genl_family imsbr_genl_family = {
 	.ops		= imsbr_genl_ops,
 	.n_ops		= ARRAY_SIZE(imsbr_genl_ops),
 	.policy		= imsbr_genl_policy,
+	.resv_start_op	= __IMSBR_C_MAX,
 };
 
 int __init imsbr_netlink_init(void)
