@@ -1153,13 +1153,12 @@ static const struct ctl_table swap_sysctl_table[] = {
  */
 void __init swap_setup(void)
 {
-	unsigned long megs = PAGES_TO_MB(totalram_pages());
-
-	/* Use a smaller cluster for small-memory machines */
-	if (megs < 16)
-		page_cluster = 2;
-	else
-		page_cluster = 3;
+	/*
+	 * ZRAM-backed Android devices suffer 8x wasted decompression overhead
+	 * with the legacy spinning-HDD default (page_cluster = 3). Default to
+	 * single-page swap-in (0); userspace can still tune vm.page-cluster.
+	 */
+	page_cluster = 0;
 	/*
 	 * Right now other parts of the system means that we
 	 * _really_ don't want to cluster much more

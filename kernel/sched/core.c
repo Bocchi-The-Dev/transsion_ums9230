@@ -33,6 +33,7 @@
 #include <linux/sched/debug.h>
 #include <linux/sched/hotplug.h>
 #include <linux/sched/init.h>
+#include <linux/pulsecore.h>
 #include <linux/sched/isolation.h>
 #include <linux/sched/loadavg.h>
 #include <linux/sched/mm.h>
@@ -5611,6 +5612,9 @@ void wake_up_new_task(struct task_struct *p)
 	struct rq *rq;
 	int wake_flags = WF_FORK;
 
+#ifdef CONFIG_PULSECORE_FRAMEPULSE
+	pulsecore_framepulse_on_fork(current, p);
+#endif
 	trace_android_rvh_wake_up_new_task(p);
 
 	raw_spin_lock_irqsave(&p->pi_lock, rf.flags);
@@ -6443,6 +6447,10 @@ void sched_tick(void)
 		resched_curr(rq);
 
 	donor->sched_class->task_tick(rq, donor, 0);
+#if defined(CONFIG_PSI) && defined(CONFIG_PULSECORE_MEMSCHED)
+	if (unlikely(curr->in_memstall))
+		pulsecore_memsched_on_memstall_tick();
+#endif
 	if (sched_feat(LATENCY_WARN))
 		resched_latency = cpu_resched_latency(rq);
 	calc_global_load_tick(rq);

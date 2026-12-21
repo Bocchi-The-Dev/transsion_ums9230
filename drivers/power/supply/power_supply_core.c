@@ -19,6 +19,7 @@
 #include <linux/notifier.h>
 #include <linux/err.h>
 #include <linux/power_supply.h>
+#include <linux/pulsecore.h>
 #include <linux/property.h>
 #include <linux/thermal.h>
 #include <linux/fixp-arith.h>
@@ -1550,6 +1551,15 @@ static int __power_supply_set_property(struct power_supply *psy, enum power_supp
 
 	if (!psy->desc->set_property)
 		return -ENODEV;
+
+#ifdef CONFIG_PULSECORE_THERMFLOW
+	{
+		union power_supply_propval tf_val;
+
+		if (pulsecore_thermflow_filter_prop(psy, psp, val, &tf_val) > 0)
+			return psy->desc->set_property(psy, psp, &tf_val);
+	}
+#endif
 
 	return psy->desc->set_property(psy, psp, val);
 }

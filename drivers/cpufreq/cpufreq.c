@@ -31,6 +31,7 @@
 #include <linux/syscore_ops.h>
 #include <linux/tick.h>
 #include <linux/units.h>
+#include <linux/pulsecore.h>
 #include <trace/events/power.h>
 #include <trace/hooks/cpufreq.h>
 
@@ -834,6 +835,17 @@ static ssize_t store_scaling_governor(struct cpufreq_policy *policy,
 	ret = sscanf(buf, "%15s", str_governor);
 	if (ret != 1)
 		return -EINVAL;
+
+#if defined(CONFIG_PULSECORE) && defined(CONFIG_CPU_FREQ_GOV_PULSEGOV)
+	/*
+	 * Vendor init.rc / PowerHAL scripts write "schedutil" or "uscfreq" at
+	 * boot_completed. Keep pulsegov active whenever PulseCore is enabled;
+	 * disabling PulseCore or selecting any other governor works normally.
+	 */
+	if (pulsecore_enabled() &&
+	    (!strcmp(str_governor, "schedutil") || !strcmp(str_governor, "uscfreq")))
+		strscpy(str_governor, "pulsegov", sizeof(str_governor));
+#endif
 
 	if (cpufreq_driver->setpolicy) {
 		unsigned int new_pol;
@@ -3111,7 +3123,9 @@ static bool cpufreq_policy_is_good_for_eas(unsigned int cpu)
 		return false;
 	}
 
-	return sugov_is_governor(policy);
+	return sugov_is_governor(policy) ||
+	       (IS_ENABLED(CONFIG_CPU_FREQ_GOV_PULSEGOV) &&
+		policy->governor && !strcmp(policy->governor->name, "pulsegov"));
 }
 
 bool cpufreq_ready_for_eas(const struct cpumask *cpu_mask)

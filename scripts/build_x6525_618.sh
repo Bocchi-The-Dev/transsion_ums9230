@@ -14,7 +14,8 @@ OUT_DIR="${OUT_DIR:-$ROOT_DIR/out}"
 DIST_DIR="${DIST_DIR:-$ROOT_DIR/dist}"
 CLANG_DIR="${CLANG_DIR:-$ROOT_DIR/clang}"
 MKDTBOIMG="${MKDTBOIMG:-$ROOT_DIR/tools/mkdtboimg.py}"
-LTO_MODE="${LTO_MODE:-none}"
+LTO_MODE="${LTO_MODE:-thin}"
+CLANG_AUTOFDO_PROFILE="${CLANG_AUTOFDO_PROFILE:-}"
 USE_CCACHE="${USE_CCACHE:-0}"
 DTBO_ONLY="${DTBO_ONLY:-0}"
 JOBS="${JOBS:-$(nproc)}"
@@ -76,6 +77,11 @@ MAKE_FLAGS=(
   "LOCALVERSION="
 )
 
+if [ -n "$CLANG_AUTOFDO_PROFILE" ] && [ -f "$CLANG_AUTOFDO_PROFILE" ]; then
+  echo "=== AutoFDO profile detected: $CLANG_AUTOFDO_PROFILE ==="
+  MAKE_FLAGS+=("CLANG_AUTOFDO_PROFILE=$CLANG_AUTOFDO_PROFILE")
+fi
+
 mkdir -p "$OUT_DIR" "$DIST_DIR"/{boot,dtb,dtbo,vendor_dlkm,modules/all,modules/vendor_boot,modules/vendor_dlkm,logs}
 
 VER="$(awk -F'= ' '/^VERSION =/{print $2; exit}' "$KERNEL_DIR/Makefile")"
@@ -105,15 +111,17 @@ case "$LTO_MODE" in
   none)
     scripts/config --file "$OUT_DIR/.config" \
       -d LTO_CLANG_FULL -d LTO_CLANG_THIN -e LTO_NONE \
-      -d AUTOFDO_CLANG -d CFI -d CFI_CLANG -d SHADOW_CALL_STACK
+      -d CFI -d CFI_CLANG -d SHADOW_CALL_STACK
     ;;
   thin)
     scripts/config --file "$OUT_DIR/.config" \
-      -d LTO_CLANG_FULL -e LTO_CLANG_THIN -d LTO_NONE
+      -d LTO_CLANG_FULL -e LTO_CLANG_THIN -d LTO_NONE \
+      -d CFI -d CFI_CLANG -d SHADOW_CALL_STACK
     ;;
   full)
     scripts/config --file "$OUT_DIR/.config" \
-      -e LTO_CLANG_FULL -d LTO_CLANG_THIN -d LTO_NONE
+      -e LTO_CLANG_FULL -d LTO_CLANG_THIN -d LTO_NONE \
+      -d CFI -d CFI_CLANG -d SHADOW_CALL_STACK
     ;;
   *)
     echo "ERROR: Unsupported LTO_MODE='$LTO_MODE' (expected none|thin|full)" >&2
@@ -457,7 +465,7 @@ rm -f \
 
 # Partition modules into vendor_boot (M2+M3 universal transitive closure) and vendor_dlkm,
 # topologically sort all modules.load* files, generate depmod metadata, and run Gate-2 verification.
-export DIST_DIR OUT_DIR KREL KERNEL_DIR EXPECTED_KREL
+export DIST_DIR OUT_DIR KREL KERNEL_DIR EXPECTED_KREL LTO_MODE
 python3 - <<'PYEOF'
 import os, re, shutil, struct, subprocess, collections, sys
 
@@ -716,9 +724,35 @@ for req_y in (
     "CONFIG_RFKILL=m",
     "CONFIG_BT=m",
     "CONFIG_PULSECORE=y",
+    "CONFIG_CPU_FREQ_GOV_PULSEGOV=y",
+    "CONFIG_CPU_FREQ_DEFAULT_GOV_PULSEGOV=y",
+    "CONFIG_DEVFREQ_GOV_PULSEGPU=y",
+    "CONFIG_MQ_IOSCHED_PULSEIO=y",
+    "CONFIG_NET_SCH_DEFAULT=y",
+    "CONFIG_DEFAULT_FQ_CODEL=y",
+    "CONFIG_TCP_CONG_BBR3=y",
+    "CONFIG_DEFAULT_BBR3=y",
+    "CONFIG_ZRAM_DEF_COMP_LZ4=y",
+    "CONFIG_ZRAM_BACKEND_LZ4HC=y",
+    "CONFIG_ZRAM_MULTI_COMP=y",
+    "CONFIG_EROFS_FS_ZIP_ACCEL=y",
+    "CONFIG_AUTOFDO_CLANG=y",
+    "CONFIG_SCHED_PROXY_EXEC=y",
+    "CONFIG_PER_VMA_LOCK=y",
+    "CONFIG_LRU_GEN_ENABLED=y",
+    "CONFIG_MEM_ALLOC_PROFILING=y",
+    "CONFIG_RCU_LAZY=y",
+    "CONFIG_RCU_LAZY_DEFAULT_OFF=y",
+    "CONFIG_HZ_300=y",
+    "CONFIG_ARM64_UMS9230_TUNE=y",
     "CONFIG_KSU=y",
 ):
     assert req_y in ik_lines, f"CRITICAL IKCONFIG mismatch: missing {req_y}"
+lto_mode = os.environ.get("LTO_MODE", "thin")
+if lto_mode == "thin":
+    assert "CONFIG_LTO_CLANG_THIN=y" in ik_lines, "CRITICAL IKCONFIG mismatch: missing CONFIG_LTO_CLANG_THIN=y"
+elif lto_mode == "full":
+    assert "CONFIG_LTO_CLANG_FULL=y" in ik_lines, "CRITICAL IKCONFIG mismatch: missing CONFIG_LTO_CLANG_FULL=y"
 for req_off in (
     "CONFIG_RUST",
     "CONFIG_ANDROID_BINDER_IPC_RUST",
@@ -726,7 +760,17 @@ for req_off in (
     "CONFIG_MODULE_SIG_PROTECT",
     "CONFIG_SPRD_IMS_BRIDGE_TRANSIT",
     "CONFIG_UBSAN_TRAP",
+    "CONFIG_UBSAN_SANITIZE_ALL",
     "CONFIG_WERROR",
+    "CONFIG_BLK_WBT",
+    "CONFIG_BLK_WBT_MQ",
+    "CONFIG_CPU_IDLE_GOV_MENU",
+    "CONFIG_CFI_CLANG",
+    "CONFIG_SHADOW_CALL_STACK",
+    "CONFIG_BOOTPARAM_HUNG_TASK_PANIC",
+    "CONFIG_INIT_ON_ALLOC_DEFAULT_ON",
+    "CONFIG_BUG_ON_DATA_CORRUPTION",
+    "CONFIG_DEBUG_LIST",
 ):
     assert f"{req_off}=y" not in ik_lines and f"{req_off}=m" not in ik_lines, \
         f"CRITICAL IKCONFIG mismatch: {req_off} must NOT be enabled!"

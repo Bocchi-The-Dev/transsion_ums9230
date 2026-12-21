@@ -33,6 +33,7 @@
 #include <linux/refcount_api.h>
 #include <linux/topology.h>
 #include <linux/sched/clock.h>
+#include <linux/pulsecore.h>
 #include <linux/sched/cond_resched.h>
 #include <linux/sched/cputime.h>
 #include <linux/sched/isolation.h>
@@ -1392,7 +1393,16 @@ static void update_curr(struct cfs_rq *cfs_rq)
 	if (unlikely(delta_exec <= 0))
 		return;
 
-	curr->vruntime += calc_delta_fair(delta_exec, curr);
+	{
+		u64 vdelta = calc_delta_fair(delta_exec, curr);
+
+#ifdef CONFIG_PULSECORE_MEMSCHED
+		if (entity_is_task(curr))
+			vdelta = pulsecore_memsched_scale_vruntime(
+				task_of(curr), vdelta, (u64)delta_exec);
+#endif
+		curr->vruntime += vdelta;
+	}
 	resched = update_deadline(cfs_rq, curr);
 
 	if (entity_is_task(curr)) {
@@ -8687,6 +8697,9 @@ static int find_energy_efficient_cpu(struct task_struct *p, int prev_cpu, int sy
 	struct sched_domain *sd;
 	struct perf_domain *pd;
 	struct energy_env eenv;
+#ifdef CONFIG_PULSECORE
+	bool pc_prefer_little = false;
+#endif
 
 	sync_entity_load_avg(&p->se);
 
@@ -8695,9 +8708,23 @@ static int find_energy_efficient_cpu(struct task_struct *p, int prev_cpu, int sy
 	if (!pd)
 		goto unlock;
 
+#ifdef CONFIG_PULSECORE
+	{
+		unsigned int pc_umin = pulsecore_cass_uclamp_min(p);
+
+		if (pc_umin > p_util_min)
+			p_util_min = min_t(unsigned long, pc_umin, p_util_max);
+		else if (pulsecore_cass_prefer_little(p))
+			pc_prefer_little = true;
+	}
+#endif
+
 	cpu = smp_processor_id();
 	if (sync && cpu_rq(cpu)->nr_running == 1 &&
 	    cpumask_test_cpu(cpu, p->cpus_ptr) &&
+#ifdef CONFIG_PULSECORE
+	    (!pc_prefer_little || arch_scale_cpu_capacity(cpu) < SCHED_CAPACITY_SCALE) &&
+#endif
 	    task_fits_cpu(p, cpu)) {
 		rcu_read_unlock();
 		return cpu;
@@ -8738,6 +8765,23 @@ static int find_energy_efficient_cpu(struct task_struct *p, int prev_cpu, int sy
 		/* Account external pressure for the energy estimation */
 		cpu = cpumask_first(cpus);
 		cpu_actual_cap = get_actual_cpu_capacity(cpu);
+
+#ifdef CONFIG_PULSECORE
+		if (pc_prefer_little &&
+		    arch_scale_cpu_capacity(cpu) >= SCHED_CAPACITY_SCALE) {
+			int lcpu;
+			bool has_little = false;
+
+			for_each_cpu_and(lcpu, p->cpus_ptr, cpu_online_mask) {
+				if (arch_scale_cpu_capacity(lcpu) < SCHED_CAPACITY_SCALE) {
+					has_little = true;
+					break;
+				}
+			}
+			if (has_little)
+				continue;
+		}
+#endif
 
 		eenv.cpu_cap = cpu_actual_cap;
 		eenv.pd_cap = 0;
@@ -9184,6 +9228,11 @@ static void check_preempt_wakeup_fair(struct rq *rq, struct task_struct *p, int 
 	if (unlikely(!normal_policy(p->policy)))
 		return;
 
+#ifdef CONFIG_PULSECORE_MEMSCHED
+	if (!pulsecore_memsched_allow_preempt(p, donor))
+		return;
+#endif
+
 	cfs_rq = cfs_rq_of(se);
 	update_curr(cfs_rq);
 	trace_android_rvh_check_preempt_wakeup_fair(rq, p, &preempt, &ignore,
@@ -9192,6 +9241,20 @@ static void check_preempt_wakeup_fair(struct rq *rq, struct task_struct *p, int 
 		goto preempt;
 	if (ignore)
 		return;
+#ifdef CONFIG_PULSECORE_MEMSCHED
+	{
+		s64 base_gran = (s64)sysctl_sched_base_slice;
+		s64 scaled_gran = pulsecore_memsched_scale_wakeup_gran(donor, p, base_gran);
+
+		if (scaled_gran < base_gran && !pse->sched_delayed &&
+		    entity_eligible(cfs_rq, pse)) {
+			preempt_action = PREEMPT_WAKEUP_SHORT;
+			goto pick;
+		}
+		if (scaled_gran > base_gran)
+			return;
+	}
+#endif
 	/*
 	 * If @p has a shorter slice than current and @p is eligible, override
 	 * current's slice protection in order to allow preemption.
@@ -9899,6 +9962,20 @@ int can_migrate_task(struct task_struct *p, struct lb_env *env)
 		schedstat_inc(p->stats.nr_failed_migrations_running);
 		return 0;
 	}
+
+#ifdef CONFIG_PULSECORE_MEMSCHED
+	if (arch_scale_cpu_capacity(env->src_cpu) >
+	    arch_scale_cpu_capacity(env->dst_cpu) &&
+	    env->src_rq->nr_running <= 2 &&
+	    env->sd->nr_balance_failed == 0) {
+		s64 delta = rq_clock_task(env->src_rq) - p->se.exec_start;
+		u64 delta_ns = (delta > 0) ? (u64)delta : 0ULL;
+
+		if (pulsecore_memsched_anchor_big(p, env->idle != 0,
+						  delta_ns))
+			return 0;
+	}
+#endif
 
 	/*
 	 * Aggressive migration if:

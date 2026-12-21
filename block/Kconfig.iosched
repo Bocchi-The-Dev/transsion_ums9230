@@ -44,4 +44,12 @@ config BFQ_CGROUP_DEBUG
 	Enable some debugging help. Currently it exports additional stat
 	files in a cgroup which can be useful for debugging.
 
+config MQ_IOSCHED_PULSEIO
+	tristate "PulseIO PulseCore-native I/O scheduler"
+	default y
+	help
+	  PulseIO is a lean 4-tier blk-mq deadline I/O scheduler tailored for
+	  mobile half-duplex eMMC and UFS storage with native Project PulseCore
+	  foreground-read prioritization and adaptive write-burst capping.
+
 endmenu

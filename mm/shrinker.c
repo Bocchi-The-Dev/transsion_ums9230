@@ -3,6 +3,7 @@
 #include <linux/rwsem.h>
 #include <linux/shrinker.h>
 #include <linux/rculist.h>
+#include <linux/pulsecore.h>
 #include <trace/events/vmscan.h>
 
 #undef CREATE_TRACE_POINTS
@@ -409,6 +410,11 @@ static unsigned long do_shrink_slab(struct shrink_control *shrinkctl,
 		delta = freeable >> priority;
 		delta *= 4;
 		do_div(delta, shrinker->seeks);
+#ifdef CONFIG_PULSECORE_MEMPULSE
+		if (delta > 1)
+			delta = pulsecore_mempulse_scale_slab_scan(delta,
+								   priority);
+#endif
 	} else {
 		/*
 		 * These objects don't require any IO to create. Trim

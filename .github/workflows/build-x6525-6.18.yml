@@ -7,14 +7,19 @@ on:
   workflow_dispatch:
     inputs:
       lto:
-        description: "Clang LTO mode (none for bringup, thin/full later)"
+        description: "Clang LTO mode (thin default, none/full optional)"
         required: false
-        default: "none"
+        default: "thin"
         type: choice
         options:
-          - none
           - thin
+          - none
           - full
+      autofdo_profile:
+        description: "Optional path to AutoFDO .afdo profile file (relative to workspace)"
+        required: false
+        default: ""
+        type: string
       dtbo_only:
         description: "Fast 2-min build of DTB + DTBO only"
         required: false
@@ -94,9 +99,9 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ~/.cache/ccache
-          key: x6525-6.18-ccache-${{ github.event.inputs.lto || 'none' }}-${{ github.sha }}
+          key: x6525-6.18-ccache-${{ github.event.inputs.lto || 'thin' }}-${{ github.sha }}
           restore-keys: |
-            x6525-6.18-ccache-${{ github.event.inputs.lto || 'none' }}-
+            x6525-6.18-ccache-${{ github.event.inputs.lto || 'thin' }}-
             x6525-6.18-ccache-
 
       - name: Configure ccache
@@ -124,7 +129,8 @@ jobs:
           MODULES_DIR: ${{ github.workspace }}/modules
           CLANG_DIR: ${{ github.workspace }}/clang
           MKDTBOIMG: ${{ github.workspace }}/tools/mkdtboimg.py
-          LTO_MODE: ${{ inputs.lto || 'none' }}
+          LTO_MODE: ${{ inputs.lto || 'thin' }}
+          CLANG_AUTOFDO_PROFILE: ${{ inputs.autofdo_profile || '' }}
           DTBO_ONLY: ${{ inputs.dtbo_only == true && '1' || '0' }}
           USE_CCACHE: "1"
         run: |
@@ -152,7 +158,7 @@ jobs:
         uses: actions/cache/save@v4
         with:
           path: ~/.cache/ccache
-          key: x6525-6.18-ccache-${{ github.event.inputs.lto || 'none' }}-${{ github.sha }}-${{ github.run_id }}
+          key: x6525-6.18-ccache-${{ github.event.inputs.lto || 'thin' }}-${{ github.sha }}-${{ github.run_id }}
 
       - name: Publish build summary
         if: always()

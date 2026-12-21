@@ -45,6 +45,7 @@
 #include <linux/mmu_notifier.h>
 #include <linux/cred.h>
 #include <linux/nmi.h>
+#include <linux/pulsecore.h>
 
 #include <asm/tlb.h>
 #include "internal.h"
@@ -362,7 +363,14 @@ static int oom_evaluate_task(struct task_struct *task, void *arg)
 		goto next;
 
 	points = oom_badness(task, oc->totalpages);
-	if (points == LONG_MIN || points < oc->chosen_points)
+	if (points == LONG_MIN)
+		goto next;
+#ifdef CONFIG_PULSECORE_MEMPULSE
+	/* MemPulse: halve OOM badness for protected foreground tasks. */
+	if (points > 1 && pulsecore_mempulse_task_is_protected(task))
+		points = max(1L, points / 2);
+#endif
+	if (points < oc->chosen_points)
 		goto next;
 
 select:
@@ -1219,6 +1227,9 @@ bool out_of_memory(struct oom_control *oc)
 	    current->signal->oom_score_adj != OOM_SCORE_ADJ_MIN) {
 		get_task_struct(current);
 		oc->chosen = current;
+#ifdef CONFIG_PULSECORE_PULSEGUARD
+		pulsecore_guard_note_oom();
+#endif
 		oom_kill_process(oc, "Out of memory (oom_kill_allocating_task)");
 		return true;
 	}
@@ -1236,9 +1247,13 @@ bool out_of_memory(struct oom_control *oc)
 		if (!is_sysrq_oom(oc) && !is_memcg_oom(oc))
 			panic("System is deadlocked on memory\n");
 	}
-	if (oc->chosen && oc->chosen != (void *)-1UL)
+	if (oc->chosen && oc->chosen != (void *)-1UL) {
+#ifdef CONFIG_PULSECORE_PULSEGUARD
+		pulsecore_guard_note_oom();
+#endif
 		oom_kill_process(oc, !is_memcg_oom(oc) ? "Out of memory" :
 				 "Memory cgroup out of memory");
+	}
 	return !!oc->chosen;
 }
 
