@@ -111,6 +111,7 @@ scripts/config --file "$OUT_DIR/.config" \
   -e ANDROID_BINDER_IPC \
   -e ANDROID_BINDERFS \
   -d ANDROID_BINDER_IPC_RUST \
+  -e ASHMEM \
   -d VIRTUALIZATION \
   -d KVM \
   -d MTK_GZVM \
@@ -566,6 +567,7 @@ ik_lines = set(ikcfg.splitlines())
 for req_y in (
     "CONFIG_ANDROID_BINDER_IPC=y",
     "CONFIG_ANDROID_BINDERFS=y",
+    "CONFIG_ASHMEM=y",
     "CONFIG_NETFILTER_XTABLES_LEGACY=y",
     "CONFIG_IP_NF_IPTABLES_LEGACY=y",
     "CONFIG_BRIDGE=y",
