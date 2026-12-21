@@ -405,7 +405,57 @@ rm -f "$DIST_DIR/modules/all/native_hang_monitor.ko" \
       "$DIST_DIR/modules/all/sprd_aphang.ko" \
       "$DIST_DIR/modules/all/shutdown_detect.ko"
 
-# Partition modules into vendor_boot (M1 X6525 transitive closure) and vendor_dlkm,
+# Trim unused non-UMS9230 stock GKI desktop/VM/WPAN/CAN/CoreSight/PCIe/NFC modules
+# from vendor_dlkm so vendor_dlkm.img stays well under FreeYond M5A's 7,290,880 B cap
+# while keeping 100% of UMS9230, WCN/BT/Wi-Fi, Audio, Camera, NTFS3, USB/OTG, and VPN modules.
+rm -f \
+  "$DIST_DIR/modules/all/tipc.ko" \
+  "$DIST_DIR/modules/all/tipc_diag.ko" \
+  "$DIST_DIR/modules/all/thunderbolt.ko" \
+  "$DIST_DIR/modules/all/netfs.ko" \
+  "$DIST_DIR/modules/all/9pnet.ko" \
+  "$DIST_DIR/modules/all/9pnet_fd.ko" \
+  "$DIST_DIR/modules/all/ieee802154.ko" \
+  "$DIST_DIR/modules/all/mac802154.ko" \
+  "$DIST_DIR/modules/all/ieee802154_socket.ko" \
+  "$DIST_DIR/modules/all/ieee802154_6lowpan.ko" \
+  "$DIST_DIR/modules/all/6lowpan.ko" \
+  "$DIST_DIR/modules/all/nhc_udp.ko" \
+  "$DIST_DIR/modules/all/nhc_mobility.ko" \
+  "$DIST_DIR/modules/all/nhc_fragment.ko" \
+  "$DIST_DIR/modules/all/nhc_routing.ko" \
+  "$DIST_DIR/modules/all/nhc_dest.ko" \
+  "$DIST_DIR/modules/all/nhc_ipv6.ko" \
+  "$DIST_DIR/modules/all/nhc_hop.ko" \
+  "$DIST_DIR/modules/all/coresight.ko" \
+  "$DIST_DIR/modules/all/coresight-etm4x.ko" \
+  "$DIST_DIR/modules/all/coresight-trbe.ko" \
+  "$DIST_DIR/modules/all/coresight-replicator.ko" \
+  "$DIST_DIR/modules/all/coresight-funnel.ko" \
+  "$DIST_DIR/modules/all/nfc.ko" \
+  "$DIST_DIR/modules/all/macsec.ko" \
+  "$DIST_DIR/modules/all/can.ko" \
+  "$DIST_DIR/modules/all/can-dev.ko" \
+  "$DIST_DIR/modules/all/can-bcm.ko" \
+  "$DIST_DIR/modules/all/can-raw.ko" \
+  "$DIST_DIR/modules/all/can-gw.ko" \
+  "$DIST_DIR/modules/all/slcan.ko" \
+  "$DIST_DIR/modules/all/vcan.ko" \
+  "$DIST_DIR/modules/all/virtio_pci.ko" \
+  "$DIST_DIR/modules/all/virtio_console.ko" \
+  "$DIST_DIR/modules/all/virtio_blk.ko" \
+  "$DIST_DIR/modules/all/virtio_balloon.ko" \
+  "$DIST_DIR/modules/all/vmw_vsock_virtio_transport.ko" \
+  "$DIST_DIR/modules/all/virtio_pci_modern_dev.ko" \
+  "$DIST_DIR/modules/all/virtio_pci_legacy_dev.ko" \
+  "$DIST_DIR/modules/all/vcpu_stall_detector.ko" \
+  "$DIST_DIR/modules/all/wwan.ko" \
+  "$DIST_DIR/modules/all/dwc_pcie_pmu.ko" \
+  "$DIST_DIR/modules/all/open-dice.ko" \
+  "$DIST_DIR/modules/all/gnss.ko" \
+  "$DIST_DIR/modules/all/cctrng.ko"
+
+# Partition modules into vendor_boot (M2+M3 universal transitive closure) and vendor_dlkm,
 # topologically sort all modules.load* files, generate depmod metadata, and run Gate-2 verification.
 export DIST_DIR OUT_DIR KREL KERNEL_DIR EXPECTED_KREL
 python3 - <<'PYEOF'
@@ -866,7 +916,8 @@ if command -v mkfs.erofs >/dev/null 2>&1; then
 /                 u:object_r:vendor_file:s0
 /etc(/.*)?        u:object_r:vendor_configs_file:s0
 FCEOF
-  mkfs.erofs -zlz4hc -T 0 --all-root --file-contexts="$VD_FC" "$DIST_DIR/vendor_dlkm/vendor_dlkm.img" "$VD_IMG_ROOT" \
+  mkfs.erofs -zlz4hc,12 -T 0 --all-root --file-contexts="$VD_FC" "$DIST_DIR/vendor_dlkm/vendor_dlkm.img" "$VD_IMG_ROOT" \
+    || mkfs.erofs -zlz4hc -T 0 --all-root --file-contexts="$VD_FC" "$DIST_DIR/vendor_dlkm/vendor_dlkm.img" "$VD_IMG_ROOT" \
     || mkfs.erofs -zlz4 -T 0 --all-root --file-contexts="$VD_FC" "$DIST_DIR/vendor_dlkm/vendor_dlkm.img" "$VD_IMG_ROOT"
   python3 -c 'import sys; d=open(sys.argv[1],"rb").read(); assert b"u:object_r:vendor_file:s0" in d, "vendor_dlkm.img missing SELinux label!"' "$DIST_DIR/vendor_dlkm/vendor_dlkm.img"
   VD_SZ=$(stat -c%s "$DIST_DIR/vendor_dlkm/vendor_dlkm.img")
@@ -885,7 +936,7 @@ SAMPLE_KO="$(ls -1 "$DIST_DIR/modules/all"/*.ko 2>/dev/null | head -n1 || true)"
 VERMAGIC="$( [ -n "$SAMPLE_KO" ] && modinfo -F vermagic "$SAMPLE_KO" 2>/dev/null || echo unknown )"
 
 {
-  echo "# X6525 (UMS9230) Linux 6.18 GKI M1 Build Summary"
+  echo "# UMS9230 (X6525/X6528/X6528B/M5A) Linux 6.18 GKI M2+M3 Build Summary"
   echo ""
   echo "- **Kernel Release:** \`$KREL\`"
   echo "- **Vermagic:** \`$VERMAGIC\`"
