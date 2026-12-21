@@ -34,7 +34,7 @@
 			reg = <0x1e 0x2>;
 		};
 
-		fgu_calib: calib@3 {
+		fgu_calib: fgu-calib@3 {
 			reg = <0x6 0x2>;
 		};
 
@@ -42,7 +42,7 @@
 			reg = <0x1a 0x2>;
 		};
 
-		typec_cc2_cal: calib@d2 {
+		typec_cc2_cal: cc2-calib@d2 {
 			reg = <0x1a 0x2>;
 		};
 

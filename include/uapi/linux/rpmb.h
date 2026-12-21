@@ -144,7 +144,7 @@ struct rpmb_ioc_req_cmd {
  */
 struct rpmb_ioc_seq_cmd {
 	__u64 num_of_cmds;
-	struct rpmb_ioc_cmd cmds[0];
+	struct rpmb_ioc_cmd cmds[];
 };
 
 #define RPMB_IOC_REQ_CMD _IOWR(0xB5, 0, struct rpmb_ioc_req_cmd)

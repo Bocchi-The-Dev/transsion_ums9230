@@ -64,7 +64,7 @@ struct sbuf_ring_header_op {
 struct sbuf_smem_header {
 	u32	ringnr;
 
-	struct sbuf_ring_header	headers[0];
+	struct sbuf_ring_header	headers[];
 };
 
 struct sbuf_ring {

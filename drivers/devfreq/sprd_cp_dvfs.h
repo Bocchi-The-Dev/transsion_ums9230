@@ -90,7 +90,7 @@ struct cmd_pkt {
 /* reuse：pubcp&wtlcp use core_id; pscp&phycp use device id */
 	u8 id;
 	u8 cmd;
-	u8 para[0];
+	u8 para[];
 };
 
 struct userspace_data {
