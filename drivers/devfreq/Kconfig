@@ -92,17 +92,11 @@ config DEVFREQ_SPRD_DDR_DVFS
 	help
 	  Sets frequency as user specified or scenarios.
 
-choice
-	prompt "SPRD DVFS vote of each asic design"
-	depends on DEVFREQ_SPRD_DDR_DVFS && UNISOC_SIPC
-	help
-	  Vote registers on pub have several different designs.
-
 config DEVFREQ_SPRD_DDR_DVFS_SP
 	tristate "Sprd ddr dvfs control SP driver"
+	depends on DEVFREQ_SPRD_DDR_DVFS && UNISOC_SIPC
 	help
 	  DVFS registers controlled by sp.
-endchoice
 
 config SPRD_DDR_DVFS_GLP
 	bool "GLP global config for ddr dvfs"

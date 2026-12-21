@@ -279,16 +279,6 @@ config ARM_PXA2xx_CPUFREQ
 
 	  If in doubt, say N.
 
-choice
-	tristate "SPRD cpufreq driver select"
-	optional
-	default ARM_SPRD_CPUFREQ_V2 if CPU_FREQ
-	help
-	  Select cpufreq driver support method for Spreadtrum SoCs, whether
-	  it is implemented in software or hardware. If using software
-	  cpufreq, select ARM_SPRD_SW_CPUFREQ. If using hardware cpufreq,
-	  select ARM_SPRD_CPUFREQ_V2.
-
 config ARM_SPRD_SW_CPUFREQ
 	tristate "Software cpufreq driver"
 	depends on ARCH_SPRD && CPU_FREQ && ARM
@@ -304,4 +294,3 @@ config ARM_SPRD_CPUFREQ_V2
 	  This driver enables hardware to adjust the voltage and frequency
 	  automatically for DSU cluster and cores in sprd platforms that
 	  support hardware dvfs.
-endchoice
