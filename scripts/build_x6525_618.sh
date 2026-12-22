@@ -176,9 +176,9 @@ if [ "$DTBO_ONLY" = "1" ]; then
     MULTI_ARGS=()
     for idx in $(seq 0 20); do
       case "$idx" in
-        1|19)  MULTI_ARGS+=("$DTBO_X6528"  "--id=0x0"        "--rev=0x0") ;;
-        2|18)  MULTI_ARGS+=("$DTBO_X6528B" "--id=0x0"        "--rev=0x0") ;;
-        13|17) MULTI_ARGS+=("$DTBO_M5A"    "--id=0x00001100" "--rev=0x0") ;;
+        1|19)  MULTI_ARGS+=("$DTBO_FILE" "--id=0x0"        "--rev=0x0") ;;
+        2|18)  MULTI_ARGS+=("$DTBO_FILE" "--id=0x0"        "--rev=0x0") ;;
+        13|17) MULTI_ARGS+=("$DTBO_FILE" "--id=0x00001100" "--rev=0x0") ;;
         *)     MULTI_ARGS+=("$DTBO_FILE"   "--id=0x00001900" "--rev=0x0") ;;
       esac
     done
@@ -371,6 +371,9 @@ else
   exit 1
 fi
 
+grep -q ' pulsecore_register_touch_ops$' "$OUT_DIR/System.map" ||
+  { echo "Gate: Dar-Link symbol missing from vmlinux" >&2; exit 1; }
+
 echo "=== [5/6] Packaging DTB/DTBO images & verified M1 module partitions ==="
 BASE_DTB="$DIST_DIR/dtb/ums9230-base.dtb"
 DTBO_FILE="$DIST_DIR/dtbo/ums9230-x6525-overlay.dtbo"
@@ -387,9 +390,9 @@ if [ -f "$MKDTBOIMG" ]; then
   MULTI_ARGS=()
   for idx in $(seq 0 20); do
     case "$idx" in
-      1|19)  MULTI_ARGS+=("$DTBO_X6528"  "--id=0x0"        "--rev=0x0") ;;
-      2|18)  MULTI_ARGS+=("$DTBO_X6528B" "--id=0x0"        "--rev=0x0") ;;
-      13|17) MULTI_ARGS+=("$DTBO_M5A"    "--id=0x00001100" "--rev=0x0") ;;
+      1|19)  MULTI_ARGS+=("$DTBO_FILE" "--id=0x0"        "--rev=0x0") ;;
+      2|18)  MULTI_ARGS+=("$DTBO_FILE" "--id=0x0"        "--rev=0x0") ;;
+      13|17) MULTI_ARGS+=("$DTBO_FILE" "--id=0x00001100" "--rev=0x0") ;;
       *)     MULTI_ARGS+=("$DTBO_FILE"   "--id=0x00001900" "--rev=0x0") ;;
     esac
   done
@@ -861,6 +864,10 @@ for path, exp_cnt, check_entries in [
             _, fo, eid, erev, c0, c1, c2, c3 = struct.unpack(">8I", b[eoff+idx*esz:eoff+idx*esz+32])
             assert eid == exp_id and erev == 0 and (c0, c1, c2, c3) == (0, 0, 0, 0), f"Bad entry[{idx}] in {path}"
             assert struct.unpack(">I", b[fo:fo+4])[0] == 0xd00dfeed, f"Bad FDT magic in {path}"
+        if path.endswith("dtbo-x6525-multi.img"):
+            spans = {struct.unpack(">2I", b[eoff+i*esz:eoff+i*esz+8]) for i in range(ecnt)}
+            want = open(f"{dist}/dtbo/ums9230-x6525-overlay.dtbo", "rb").read()
+            assert all(b[o:o+n] == want for n, o in spans), "non-X6525 overlay in DTBO table"
 
 # 3. Verify M2+M3 vendor_boot and vendor_dlkm module completeness & zero duplicate WCN/GNSS
 m2_vb_required = (
