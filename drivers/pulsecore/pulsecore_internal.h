@@ -124,6 +124,7 @@ void pulsecore_hw_bypass_sync(bool enable);
 
 #ifdef CONFIG_PULSECORE_THERMFLOW
 int __init thermflow_init(void);
+int __init darlink_init(struct kobject *root);
 void thermflow_exit(void);
 int tf_telemetry_snprint(char *buf, size_t size);
 void pulsecore_thermflow_set_external_bypass(bool enable);

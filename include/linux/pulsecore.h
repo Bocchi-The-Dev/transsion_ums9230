@@ -98,6 +98,18 @@ int pulsecore_register_gpu_oc_cap_cb(int (*set_cb)(u32 khz, void *data),
 				     int (*fb_cb)(void *data),
 				     void *data);
 void pulsecore_unregister_gpu_oc_cap_cb(void *data);
+
+/* Dar-Link: a touch driver registers these; all callbacks may sleep. */
+struct pulsecore_touch_ops {
+	int (*set_game_mode)(bool on);
+	int (*set_dt2w)(bool on);
+	int (*set_glove_mode)(bool on);
+};
+
+int pulsecore_register_touch_ops(const struct pulsecore_touch_ops *ops);
+void pulsecore_unregister_touch_ops(const struct pulsecore_touch_ops *ops);
+/* Re-apply state, e.g. after the touch IC resumes. Safe in any context. */
+void pulsecore_darlink_kick(void);
 #else
 static inline bool pulsecore_enabled(void) { return false; }
 static inline enum pulsecore_profile pulsecore_profile(void)

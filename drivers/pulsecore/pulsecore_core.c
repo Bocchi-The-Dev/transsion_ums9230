@@ -422,6 +422,9 @@ static void pc_game_force_exit(bool bump_gen)
 		atomic_inc(&pc_state_prof_gen);
 	}
 	spin_unlock_irqrestore(&pc_game_lock, flags);
+
+	if (was_active)
+		pulsecore_darlink_kick();
 }
 
 bool pulsecore_screen_is_on(void)
@@ -551,6 +554,9 @@ void pulsecore_game_note_sample(unsigned int gpu_load_pct,
 		}
 	}
 	spin_unlock_irqrestore(&pc_game_lock, flags);
+
+	if (changed)
+		pulsecore_darlink_kick();
 
 	if (changed)
 		pr_info("GamePulse %s (load=%u%% feas=%u 3d=%d)\n",
@@ -1230,6 +1236,9 @@ static int __init pulsecore_core_init(void)
 	ret = pulseguard_init();
 	if (ret)
 		goto err_pg;
+
+	if (darlink_init(pc_root_kobj))
+		pr_warn("darlink sysfs unavailable\n");
 
 	pc_apply_profile_all(pulsecore_profile());
 #ifdef CONFIG_PM_SLEEP

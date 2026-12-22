@@ -3,7 +3,7 @@
 
 obj-$(CONFIG_PULSECORE)				+= pulsecore.o
 
-pulsecore-y					+= pulsecore_core.o
+pulsecore-y					+= pulsecore_core.o darlink.o
 pulsecore-$(CONFIG_PULSECORE_THERMFLOW)		+= thermflow.o
 pulsecore-$(CONFIG_PULSECORE_MEMPULSE)		+= mempulse.o
 pulsecore-$(CONFIG_PULSECORE_MEMSCHED)		+= memsched.o
