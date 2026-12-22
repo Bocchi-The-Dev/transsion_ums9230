@@ -888,7 +888,7 @@ static bool folio_referenced_one(struct folio *folio,
 		} else if (pvmw.pte) {
 			bool young = false;
 
-			if (folio_test_large(folio)) {
+			if (folio_test_large(folio) && pte_present(pteval)) {
 				unsigned long end_addr = pmd_addr_end(address, vma->vm_end);
 				unsigned int max_nr = (end_addr - address) >> PAGE_SHIFT;
 
