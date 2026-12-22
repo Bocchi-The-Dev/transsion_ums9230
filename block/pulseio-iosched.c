@@ -252,6 +252,20 @@ static inline bool pulseio_tier_expired(const struct pulseio_data *pd,
 	return time_is_before_eq_jiffies((unsigned long)rq->fifo_time);
 }
 
+/* True if both heads are queued, @a has expired and is due before @b. */
+static bool pulseio_tier_overdue(const struct pulseio_data *pd,
+				 enum pulseio_tier a, enum pulseio_tier b)
+{
+	const struct list_head *ha = &pd->tiers[a].fifo_list;
+	const struct list_head *hb = &pd->tiers[b].fifo_list;
+
+	if (!pulseio_tier_expired(pd, a) || list_empty(hb))
+		return false;
+
+	return time_before((unsigned long)rq_entry_fifo(ha->next)->fifo_time,
+			   (unsigned long)rq_entry_fifo(hb->next)->fifo_time);
+}
+
 static struct request *pulseio_pick_from_tier(struct pulseio_data *pd,
 					      enum pulseio_tier tier,
 					      bool prefer_seq)
@@ -372,7 +386,8 @@ static struct request *pulseio_dispatch_request(struct blk_mq_hw_ctx *hctx)
 	     pulseio_tier_expired(pd, PULSEIO_ASYNC_WRITE))) {
 		if (!list_empty(&pd->tiers[PULSEIO_SYNC_WRITE].fifo_list) &&
 		    (!pulseio_tier_expired(pd, PULSEIO_ASYNC_WRITE) ||
-		     pulseio_tier_expired(pd, PULSEIO_SYNC_WRITE)))
+		     pulseio_tier_overdue(pd, PULSEIO_SYNC_WRITE,
+					  PULSEIO_ASYNC_WRITE)))
 			tier = PULSEIO_SYNC_WRITE;
 		else if (!list_empty(&pd->tiers[PULSEIO_ASYNC_WRITE].fifo_list))
 			tier = PULSEIO_ASYNC_WRITE;
@@ -385,7 +400,10 @@ static struct request *pulseio_dispatch_request(struct blk_mq_hw_ctx *hctx)
 	}
 
 	/* Priority order: FG_READ > SYNC_READ > SYNC_WRITE > ASYNC_WRITE. */
-	for (tier = PULSEIO_FG_READ; tier < PULSEIO_TIER_COUNT; tier++) {
+	/* An overdue SYNC_READ goes first so FG_READ cannot starve it. */
+	tier = pulseio_tier_overdue(pd, PULSEIO_SYNC_READ, PULSEIO_FG_READ) ?
+	       PULSEIO_SYNC_READ : PULSEIO_FG_READ;
+	for (; tier < PULSEIO_TIER_COUNT; tier++) {
 		rq = pulseio_pick_from_tier(pd, tier, true);
 		if (rq) {
 			pd->batching = 0;
