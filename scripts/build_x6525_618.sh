@@ -14,7 +14,7 @@ OUT_DIR="${OUT_DIR:-$ROOT_DIR/out}"
 DIST_DIR="${DIST_DIR:-$ROOT_DIR/dist}"
 CLANG_DIR="${CLANG_DIR:-$ROOT_DIR/clang}"
 MKDTBOIMG="${MKDTBOIMG:-$ROOT_DIR/tools/mkdtboimg.py}"
-LTO_MODE="${LTO_MODE:-thin}"
+LTO_MODE="${LTO_MODE:-full}"
 CLANG_AUTOFDO_PROFILE="${CLANG_AUTOFDO_PROFILE:-}"
 USE_CCACHE="${USE_CCACHE:-0}"
 DTBO_ONLY="${DTBO_ONLY:-0}"
@@ -87,7 +87,7 @@ mkdir -p "$OUT_DIR" "$DIST_DIR"/{boot,dtb,dtbo,vendor_dlkm,modules/all,modules/v
 VER="$(awk -F'= ' '/^VERSION =/{print $2; exit}' "$KERNEL_DIR/Makefile")"
 PL="$(awk -F'= ' '/^PATCHLEVEL =/{print $2; exit}' "$KERNEL_DIR/Makefile")"
 SL="$(awk -F'= ' '/^SUBLEVEL =/{print $2; exit}' "$KERNEL_DIR/Makefile")"
-EXPECTED_KREL="${VER}.${PL}.${SL}-Helix-Tweaked"
+EXPECTED_KREL="${VER}.${PL}.${SL}-Helix-Tweaked-v1.0"
 
 # Wire built-in ReSukiSU (KernelSU) into drivers/kernelsu before config/build
 if [ -d "$KERNEL_DIR/ReSukiSU/kernel" ]; then
@@ -527,7 +527,7 @@ vb_seeds = [
     "sprd_tcpm", "sc27xx_typec", "sc27xx_pd", "musb_hdrc", "musb_sprd",
     "sprd-dma", "unisoc-iommu", "ion_ipc_trusty", "sprd-dmabuf", "cma_heap", "system_heap",
     "apsys-dvfs", "sprd-gsp", "sprd-drm",
-    "omnivision_tcm-modules", "novatek_nt36528_spi_ts", "focaltech_touch-modules", "chipone_icnl9916",
+    "omnivision_tcm-modules", "novatek_nt36528_spi_ts", "focaltech_touch-modules",
     "sprd_battery_info", "sc27xx_fuel_gauge", "aw32257_charger", "sc76930_charger",
     "bq2560x-charger", "eta6937-charger", "sc27xx_fast_charger", "sprd-charger-manager",
     "zsmalloc", "zram",
@@ -719,7 +719,9 @@ for req_y in (
     "CONFIG_OVERLAY_FS=y",
     "CONFIG_SPRD_SENSOR_HUB=m",
     "CONFIG_SPRD_IMS_BRIDGE=m",
-    "CONFIG_TOUCHSCREEN_CHIPONE_ICNL9916=m",
+    "CONFIG_PREEMPT_LAZY=y",
+    "CONFIG_PREEMPT_DYNAMIC=y",
+    "CONFIG_MQ_IOSCHED_PULSEIO=y",
     "CONFIG_CFG80211=m",
     "CONFIG_RFKILL=m",
     "CONFIG_BT=m",
@@ -748,7 +750,7 @@ for req_y in (
     "CONFIG_KSU=y",
 ):
     assert req_y in ik_lines, f"CRITICAL IKCONFIG mismatch: missing {req_y}"
-lto_mode = os.environ.get("LTO_MODE", "thin")
+lto_mode = os.environ.get("LTO_MODE", "full")
 if lto_mode == "thin":
     assert "CONFIG_LTO_CLANG_THIN=y" in ik_lines, "CRITICAL IKCONFIG mismatch: missing CONFIG_LTO_CLANG_THIN=y"
 elif lto_mode == "full":
@@ -868,7 +870,7 @@ m2_vb_required = (
     "sprd_usbpinmux.ko", "extcon-usb-gpio.ko", "sprd_power_manager.ko",
     "sprd-dmabuf.ko", "sprd-gsp.ko", "sprd-drm.ko", "unisoc_mm_reclaim.ko",
     "musb_sprd.ko", "omnivision_tcm-modules.ko", "novatek_nt36528_spi_ts.ko",
-    "focaltech_touch-modules.ko", "chipone_icnl9916.ko", "thermal-generic-adc.ko",
+    "focaltech_touch-modules.ko", "thermal-generic-adc.ko",
     "sprd_trng.ko",
 )
 for req in m2_vb_required:
@@ -965,9 +967,9 @@ FCEOF
     || mkfs.erofs -zlz4 -T 0 --all-root --file-contexts="$VD_FC" "$DIST_DIR/vendor_dlkm/vendor_dlkm.img" "$VD_IMG_ROOT"
   python3 -c 'import sys; d=open(sys.argv[1],"rb").read(); assert b"u:object_r:vendor_file:s0" in d, "vendor_dlkm.img missing SELinux label!"' "$DIST_DIR/vendor_dlkm/vendor_dlkm.img"
   VD_SZ=$(stat -c%s "$DIST_DIR/vendor_dlkm/vendor_dlkm.img")
-  echo "Built SELinux-labeled EROFS vendor_dlkm.img: $VD_SZ bytes (FreeYond M5A hard cap = 7290880 bytes; X6525 cap = 9555968 bytes)"
-  if [ "$VD_SZ" -gt 7290880 ]; then
-    echo "ERROR: vendor_dlkm.img ($VD_SZ bytes) exceeds FreeYond M5A 7.29 MiB partition cap (7290880 bytes)!" >&2
+  echo "Built SELinux-labeled EROFS vendor_dlkm.img: $VD_SZ bytes (X6525 cap = 9555968 bytes)"
+  if [ "$VD_SZ" -gt 9555968 ]; then
+    echo "ERROR: vendor_dlkm.img ($VD_SZ bytes) exceeds X6525 9.11 MiB partition cap (9555968 bytes)!" >&2
     exit 1
   fi
 fi

@@ -728,7 +728,7 @@ chmod 755 "$PKGROOT/anykernel.sh"
 
 # 5. Create flashable zip
 echo "=== [AK3 5/5] Creating flashable AnyKernel3 zip ==="
-ZIP_NAME="Helix-Tweaked-UMS9230-6.18-m2-r${RUN_NUMBER}-AK3.zip"
+ZIP_NAME="Helix-Tweaked-X6525-6.18-v1.0-AK3.zip"
 ZIP_OUT="$DIST_DIR/anykernel3/$ZIP_NAME"
 if command -v zip >/dev/null 2>&1; then
   (cd "$PKGROOT" && zip -r9 -q "$ZIP_OUT" .)

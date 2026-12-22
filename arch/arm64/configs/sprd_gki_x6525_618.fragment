@@ -2,7 +2,7 @@
 # Unisoc UMS9230 (QogirL6) / Universal (X6525 / X6528 / X6528B / M5A) GKI 6.18.68 Full M2+M3 Defconfig Fragment
 
 # Vermagic, Toolchain & Core Android 6.18 Invariants (C Binder, No Rust)
-CONFIG_LOCALVERSION="-Helix-Tweaked"
+CONFIG_LOCALVERSION="-Helix-Tweaked-v1.0"
 # CONFIG_LOCALVERSION_AUTO is not set
 # CONFIG_RUST is not set
 # CONFIG_RUST_FW_LOADER_ABSTRACTIONS is not set
@@ -20,8 +20,8 @@ CONFIG_ASHMEM=y
 # CONFIG_DEBUG_LIST is not set
 # CONFIG_UBSAN_TRAP is not set
 # CONFIG_UBSAN_SANITIZE_ALL is not set
-# CONFIG_LTO_CLANG_FULL is not set
-CONFIG_LTO_CLANG_THIN=y
+CONFIG_LTO_CLANG_FULL=y
+# CONFIG_LTO_CLANG_THIN is not set
 # CONFIG_LTO_NONE is not set
 CONFIG_AUTOFDO_CLANG=y
 # CONFIG_CFI is not set
@@ -65,7 +65,7 @@ CONFIG_ZRAM_DEF_COMP_LZ4=y
 CONFIG_ZRAM_MULTI_COMP=y
 CONFIG_EROFS_FS_ZIP_ACCEL=y
 
-# Block I/O: PulseIO built-in (mq-deadline boot-default), disable WBT for half-duplex eMMC
+# Block I/O: PulseIO built-in (pulseio boot-default, mq-deadline fallback), disable WBT for half-duplex eMMC
 CONFIG_MQ_IOSCHED_PULSEIO=y
 # CONFIG_BLK_WBT is not set
 # CONFIG_BLK_WBT_MQ is not set
@@ -289,7 +289,7 @@ CONFIG_SPRD_SENSOR_HUB=m
 CONFIG_SPRD_IMS_BRIDGE=m
 # CONFIG_SPRD_IMS_BRIDGE_TEST is not set
 # CONFIG_SPRD_IMS_BRIDGE_TRANSIT is not set
-CONFIG_TOUCHSCREEN_CHIPONE_ICNL9916=m
+# CONFIG_TOUCHSCREEN_CHIPONE_ICNL9916 is not set
 
 # Android 14/15 netd Legacy xtables compatibility
 CONFIG_NETFILTER_XTABLES_COMPAT=y
@@ -398,3 +398,8 @@ CONFIG_KSU_TRACEPOINT_HOOK=y
 # CONFIG_KSU_MANUAL_HOOK is not set
 # CONFIG_KSU_SUSFS is not set
 # CONFIG_KSU_DEBUG is not set
+
+# Lazy preemption by default; preempt=full on the cmdline overrides
+# CONFIG_PREEMPT is not set
+CONFIG_PREEMPT_LAZY=y
+CONFIG_PREEMPT_DYNAMIC=y
