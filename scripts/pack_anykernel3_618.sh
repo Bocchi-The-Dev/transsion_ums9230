@@ -332,8 +332,12 @@ chmod 755 "\$BIN/ak3_avbfooter" 2>/dev/null || true
 
 ui_print " ";
 ui_print "==============================================";
-ui_print " Helix Tweaked 6.18 M2+M3 (${KREL})";
-ui_print " UMS9230: X6525 / X6528 / X6528B / M5A";
+ui_print " Helix-Tweaked v1.0 (${KREL})";
+ui_print " Infinix Smart 8 (X6525) only";
+case "\$(getprop ro.product.device 2>/dev/null)|\$(getprop ro.product.vendor.device 2>/dev/null)" in
+  *[Xx]6525*) ;;
+  *) ui_print " WARNING: device props do not say X6525. Untested hardware." ;;
+esac;
 ui_print " Target active slot: \${SLOT:-single}";
 ui_print " Inactive slot & vbmeta will NOT be touched!";
 ui_print "==============================================";
@@ -637,6 +641,11 @@ case "\$CMDLINE_HW|\$SCID_STR|\$PROD_STR" in
     esac;
     ;;
 esac;
+
+# v1.0 drops M5A touch and size limits: stop before anything is written
+if [ "\$IS_M5A" = "1" ]; then
+  abort "FreeYond M5A detected. This build is X6525 only.";
+fi;
 
 be32_file() {
   set -- \$(od -An -t u1 -j "\$2" -N 4 "\$1" 2>/dev/null);
