@@ -373,6 +373,9 @@ fi
 
 grep -q ' pulsecore_register_touch_ops$' "$OUT_DIR/System.map" ||
   { echo "Gate: Dar-Link symbol missing from vmlinux" >&2; exit 1; }
+TOUCH_KO="$(find "$STAGING_DIR" -name 'omnivision_tcm-modules.ko' | head -n1)"
+[ -n "$TOUCH_KO" ] && grep -q pulsecore_register_touch_ops "$TOUCH_KO" ||
+  { echo "Gate: omnivision_tcm lacks Dar-Link hooks (apply the modules patch)" >&2; exit 1; }
 
 echo "=== [5/6] Packaging DTB/DTBO images & verified M1 module partitions ==="
 BASE_DTB="$DIST_DIR/dtb/ums9230-base.dtb"
