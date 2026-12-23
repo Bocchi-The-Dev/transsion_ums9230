@@ -7,10 +7,7 @@
 
 #include <linux/swap.h>
 #include <linux/rmap.h>
-#include <linux/android_kabi.h>
 #include "internal.h"
-
-ANDROID_KABI_DECLONLY(anon_vma);
 
 /**
  * netfs_alloc_folioq_buffer - Allocate buffer space into a folio queue
@@ -552,6 +549,25 @@ void netfs_wait_for_paused_read(struct netfs_io_request *rreq)
 void netfs_wait_for_paused_write(struct netfs_io_request *rreq)
 {
 	return netfs_wait_for_pause(rreq, netfs_write_collection);
+}
+
+/*
+ * Wait for the readahead-acquired refs to be put.
+ */
+void netfs_wait_for_put_ra_refs(struct netfs_io_request *rreq)
+{
+	DEFINE_WAIT(myself);
+
+	for (;;) {
+		trace_netfs_rreq(rreq, netfs_rreq_trace_wait_put_ra_refs);
+		prepare_to_wait(&rreq->waitq, &myself, TASK_UNINTERRUPTIBLE);
+		if (!test_bit(NETFS_RREQ_NEED_PUT_RA_REFS, &rreq->flags))
+			break;
+		schedule();
+	}
+
+	trace_netfs_rreq(rreq, netfs_rreq_trace_waited_put_ra_refs);
+	finish_wait(&rreq->waitq, &myself);
 }
 
 /**
