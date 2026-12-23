@@ -1061,7 +1061,7 @@ static int xhci_handle_halted_endpoint(struct xhci_hcd *xhci,
 			xhci_dbg(xhci, "Not resetting ep %u slot %u after disconnect\n",
 				 ep->ep_index, slot_id);
 
-			xhci_process_cancelled_tds(xhci, ep);
+			xhci_process_cancelled_tds(ep);
 			xhci_kill_endpoint_urbs(xhci, slot_id, ep->ep_index);
 			return -ENODEV;
 		}
@@ -2134,6 +2134,8 @@ static void handle_port_status(struct xhci_hcd *xhci, union xhci_trb *event)
 	 * Link status is not relible while port is in reset.
 	 */
 	if (!(portsc & PORT_RESET)) {
+		u32 pls = portsc & PORT_PLS_MASK;
+
 		port->link_inactive = (pls == XDEV_INACTIVE);
 		port->connected = !!(portsc & PORT_CONNECT);
 	}
