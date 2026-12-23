@@ -180,6 +180,19 @@ pulsecore_register_gpu_oc_cap_cb(int (*set_cb)(u32 khz, void *data),
 	return 0;
 }
 static inline void pulsecore_unregister_gpu_oc_cap_cb(void *data) { }
+
+struct pulsecore_touch_ops {
+	int (*set_game_mode)(bool on);
+	int (*set_dt2w)(bool on);
+	int (*set_glove_mode)(bool on);
+};
+
+static inline int pulsecore_register_touch_ops(const struct pulsecore_touch_ops *ops)
+{
+	return 0;
+}
+static inline void pulsecore_unregister_touch_ops(const struct pulsecore_touch_ops *ops) { }
+static inline void pulsecore_darlink_kick(void) { }
 #endif /* CONFIG_PULSECORE */
 
 /* ---- PulseGov & PulseGPU (custom CPU & GPU governors) ---- */

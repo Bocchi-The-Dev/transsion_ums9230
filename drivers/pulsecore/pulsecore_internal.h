@@ -121,10 +121,10 @@ const char *pc_device_name(enum pc_device_id dev);
 bool pc_is_low_ram(void);
 void pc_static_kobj_release(struct kobject *kobj);
 void pulsecore_hw_bypass_sync(bool enable);
+int __init darlink_init(struct kobject *root);
 
 #ifdef CONFIG_PULSECORE_THERMFLOW
 int __init thermflow_init(void);
-int __init darlink_init(struct kobject *root);
 void thermflow_exit(void);
 int tf_telemetry_snprint(char *buf, size_t size);
 void pulsecore_thermflow_set_external_bypass(bool enable);

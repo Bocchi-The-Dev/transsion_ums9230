@@ -153,6 +153,12 @@ scripts/config --file "$OUT_DIR/.config" \
   -e PSTORE_CONSOLE \
   -e PSTORE_PMSG
 
+if [ -n "$CLANG_AUTOFDO_PROFILE" ] && [ -f "$CLANG_AUTOFDO_PROFILE" ]; then
+  scripts/config --file "$OUT_DIR/.config" -e AUTOFDO_CLANG
+else
+  scripts/config --file "$OUT_DIR/.config" -d AUTOFDO_CLANG
+fi
+
 make "${MAKE_FLAGS[@]}" olddefconfig
 
 echo "=== [2/6] Building DTBs first (fail-fast) then Image, Image.lz4, Image.gz, and in-tree modules ==="
@@ -744,7 +750,6 @@ for req_y in (
     "CONFIG_ZRAM_BACKEND_LZ4HC=y",
     "CONFIG_ZRAM_MULTI_COMP=y",
     "CONFIG_EROFS_FS_ZIP_ACCEL=y",
-    "CONFIG_AUTOFDO_CLANG=y",
     "CONFIG_SCHED_PROXY_EXEC=y",
     "CONFIG_PER_VMA_LOCK=y",
     "CONFIG_LRU_GEN_ENABLED=y",
@@ -761,6 +766,9 @@ if lto_mode == "thin":
     assert "CONFIG_LTO_CLANG_THIN=y" in ik_lines, "CRITICAL IKCONFIG mismatch: missing CONFIG_LTO_CLANG_THIN=y"
 elif lto_mode == "full":
     assert "CONFIG_LTO_CLANG_FULL=y" in ik_lines, "CRITICAL IKCONFIG mismatch: missing CONFIG_LTO_CLANG_FULL=y"
+afdo_prof = os.environ.get("CLANG_AUTOFDO_PROFILE", "")
+if afdo_prof and os.path.isfile(afdo_prof):
+    assert "CONFIG_AUTOFDO_CLANG=y" in ik_lines, "CRITICAL IKCONFIG mismatch: missing CONFIG_AUTOFDO_CLANG=y"
 for req_off in (
     "CONFIG_RUST",
     "CONFIG_ANDROID_BINDER_IPC_RUST",
