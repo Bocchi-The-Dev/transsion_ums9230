@@ -658,9 +658,10 @@ int tf_telemetry_snprint(char *buf, size_t size)
 		st = TF_STATE_CHARGE;
 
 	return scnprintf(buf, size,
-			 "tf_enabled=%d\ntf_state=%s\ntf_temp_mc=%d\ntf_peak_temp_mc=%d\ntf_temp_rate_mc=%d\ntf_soc_temp_mc=%d\ntf_gpu_temp_mc=%d\ntf_soc_peak_mc=%d\ntf_soc=%d\ntf_current_ua=%d\ntf_headroom=%u\ntf_bypass=%d\ntf_cap=%d\ntf_clamped=%lld\n",
+			 "tf_enabled=%d\ntf_state=%s\ntf_charging=%d\ntf_temp_mc=%d\ntf_peak_temp_mc=%d\ntf_temp_rate_mc=%d\ntf_soc_temp_mc=%d\ntf_gpu_temp_mc=%d\ntf_soc_peak_mc=%d\ntf_soc=%d\ntf_current_ua=%d\ntf_headroom=%u\ntf_bypass=%d\ntf_cap=%d\ntf_clamped=%lld\n",
 			 atomic_read(&tf_enabled),
 			 tf_state_names[st],
+			 atomic_read(&tf_is_charging),
 			 atomic_read(&tf_state_temp_mc),
 			 atomic_read(&tf_peak_temp_mc),
 			 atomic_read(&tf_temp_rate_mc),
