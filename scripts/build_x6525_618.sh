@@ -156,7 +156,14 @@ scripts/config --file "$OUT_DIR/.config" \
 if [ -n "$CLANG_AUTOFDO_PROFILE" ] && [ -f "$CLANG_AUTOFDO_PROFILE" ]; then
   scripts/config --file "$OUT_DIR/.config" -e AUTOFDO_CLANG
 else
-  scripts/config --file "$OUT_DIR/.config" -d AUTOFDO_CLANG
+  scripts/config --file "$OUT_DIR/.config" \
+    -d AUTOFDO_CLANG \
+    -e DEBUG_INFO_NONE \
+    -d DEBUG_INFO \
+    -d DEBUG_INFO_DWARF5 \
+    -d DEBUG_INFO_DWARF4 \
+    -d DEBUG_INFO_DWARF_TOOLCHAIN_DEFAULT \
+    -d DEBUG_INFO_COMPRESSED_ZSTD
 fi
 
 make "${MAKE_FLAGS[@]}" olddefconfig
@@ -769,6 +776,8 @@ elif lto_mode == "full":
 afdo_prof = os.environ.get("CLANG_AUTOFDO_PROFILE", "")
 if afdo_prof and os.path.isfile(afdo_prof):
     assert "CONFIG_AUTOFDO_CLANG=y" in ik_lines, "CRITICAL IKCONFIG mismatch: missing CONFIG_AUTOFDO_CLANG=y"
+else:
+    assert "CONFIG_DEBUG_INFO_NONE=y" in ik_lines, "CRITICAL IKCONFIG mismatch: missing CONFIG_DEBUG_INFO_NONE=y"
 for req_off in (
     "CONFIG_RUST",
     "CONFIG_ANDROID_BINDER_IPC_RUST",
