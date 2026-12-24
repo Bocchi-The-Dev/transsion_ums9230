@@ -2,7 +2,7 @@
 # Unisoc UMS9230 (QogirL6) / Universal (X6525 / X6528 / X6528B / M5A) GKI 6.18.68 Full M2+M3 Defconfig Fragment
 
 # Vermagic, Toolchain & Core Android 6.18 Invariants (C Binder, No Rust)
-CONFIG_LOCALVERSION="-Helix-Tweaked-v1.0"
+CONFIG_LOCALVERSION="-NovaKernel"
 # CONFIG_LOCALVERSION_AUTO is not set
 # CONFIG_RUST is not set
 # CONFIG_RUST_FW_LOADER_ABSTRACTIONS is not set
@@ -392,15 +392,14 @@ CONFIG_PULSECORE_IOFLOW=y
 CONFIG_PULSECORE_BINDERPULSE=y
 CONFIG_PULSECORE_PULSEGUARD=y
 
-# Full M3 — Built-in ReSukiSU (KernelSU) root via GKI tracepoint hooks
+# Full M3 — Built-in KernelSU (tiann/KernelSU) root via kprobes hooks
 CONFIG_KPROBES=y
 CONFIG_KPROBE_EVENTS=y
 CONFIG_KSU=y
-CONFIG_KSU_MULTI_MANAGER_SUPPORT=y
-CONFIG_KSU_TRACEPOINT_HOOK=y
-# CONFIG_KSU_MANUAL_HOOK is not set
-# CONFIG_KSU_SUSFS is not set
 # CONFIG_KSU_DEBUG is not set
+
+# Built-in NoMount VFS path redirection subsystem
+CONFIG_NOMOUNT=y
 
 # Lazy preemption by default; preempt=full on the cmdline overrides
 # CONFIG_PREEMPT is not set

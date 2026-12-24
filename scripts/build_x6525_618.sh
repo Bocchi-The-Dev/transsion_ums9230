@@ -87,17 +87,29 @@ mkdir -p "$OUT_DIR" "$DIST_DIR"/{boot,dtb,dtbo,vendor_dlkm,modules/all,modules/v
 VER="$(awk -F'= ' '/^VERSION =/{print $2; exit}' "$KERNEL_DIR/Makefile")"
 PL="$(awk -F'= ' '/^PATCHLEVEL =/{print $2; exit}' "$KERNEL_DIR/Makefile")"
 SL="$(awk -F'= ' '/^SUBLEVEL =/{print $2; exit}' "$KERNEL_DIR/Makefile")"
-EXPECTED_KREL="${VER}.${PL}.${SL}-Helix-Tweaked-v1.0"
+EXPECTED_KREL="${VER}.${PL}.${SL}-NovaKernel"
 
-# Wire built-in ReSukiSU (KernelSU) into drivers/kernelsu before config/build
-if [ -d "$KERNEL_DIR/ReSukiSU/kernel" ]; then
-  echo "=== [0/6] Wiring built-in ReSukiSU into drivers/kernelsu ==="
-  ln -sfn ../ReSukiSU/kernel "$KERNEL_DIR/drivers/kernelsu"
+# Wire built-in KernelSU (tiann/KernelSU) into drivers/kernelsu before config/build
+if [ -d "$KERNEL_DIR/KernelSU/kernel" ]; then
+  echo "=== [0/6] Wiring built-in KernelSU into drivers/kernelsu ==="
+  ln -sfn ../KernelSU/kernel "$KERNEL_DIR/drivers/kernelsu"
   if ! grep -q 'kernelsu' "$KERNEL_DIR/drivers/Makefile"; then
     echo 'obj-$(CONFIG_KSU) += kernelsu/' >> "$KERNEL_DIR/drivers/Makefile"
   fi
   if ! grep -q 'drivers/kernelsu/Kconfig' "$KERNEL_DIR/drivers/Kconfig"; then
     sed -i '$i source "drivers/kernelsu/Kconfig"' "$KERNEL_DIR/drivers/Kconfig"
+  fi
+fi
+
+# Wire built-in NoMount into fs/nomount before config/build
+if [ -d "$KERNEL_DIR/NoMount/kernel/src" ]; then
+  echo "=== [0/6] Wiring built-in NoMount into fs/nomount ==="
+  ln -sfn ../NoMount/kernel/src "$KERNEL_DIR/fs/nomount"
+  if ! grep -q 'nomount' "$KERNEL_DIR/fs/Makefile"; then
+    echo 'obj-$(CONFIG_NOMOUNT) += nomount/' >> "$KERNEL_DIR/fs/Makefile"
+  fi
+  if ! grep -q 'fs/nomount/Kconfig' "$KERNEL_DIR/fs/Kconfig"; then
+    sed -i '$i source "fs/nomount/Kconfig"' "$KERNEL_DIR/fs/Kconfig"
   fi
 fi
 
@@ -706,7 +718,7 @@ write_depmod_meta(vd_dir, "/vendor/lib/modules", vd_set, preloaded=vb_set)
 # ==========================================================
 print("=== Running M1 Gate-2 Binary, IKCONFIG & Dependency Self-Verification ===")
 
-# 1. Kernel ARM64 magic & exact 6.18.XX-Helix-Tweaked banner
+# 1. Kernel ARM64 magic & exact 6.18.XX-NovaKernel banner
 img_bytes = open(f"{dist}/boot/Image", "rb").read()
 magic = struct.unpack("<I", img_bytes[56:60])[0]
 assert magic == 0x644d5241, f"Bad Image magic 0x{magic:08x}"
@@ -766,6 +778,7 @@ for req_y in (
     "CONFIG_HZ_300=y",
     "CONFIG_ARM64_UMS9230_TUNE=y",
     "CONFIG_KSU=y",
+    "CONFIG_NOMOUNT=y",
     'CONFIG_EXTRA_FIRMWARE="hdl_firmware_00.img hdl_firmware_01.img focaltech_ts_fw.bin novatek_ts_fw.bin wcnmodem.bin gnssmodem.bin wifi_board_config.ini bt_configure_pskey.ini bt_configure_rf.ini fm_board_config.ini regulatory.db regulatory.db.p7s fsmaudio_params.bin fsmaudio_params_fast.bin fsmaudio_params_voip.bin"',
     'CONFIG_EXTRA_FIRMWARE_DIR="firmware"',
 ):

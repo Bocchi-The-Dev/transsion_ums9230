@@ -67,12 +67,20 @@ jobs:
           path: companion
           fetch-depth: 1
 
-      - name: Checkout ReSukiSU (full git history for version detection)
+      - name: Checkout KernelSU (full git history for version detection)
         uses: actions/checkout@v4
         with:
-          repository: ReSukiSU/ReSukiSU
+          repository: tiann/KernelSU
           ref: main
-          path: common/ReSukiSU
+          path: common/KernelSU
+          fetch-depth: 0
+
+      - name: Checkout NoMount (full git history for version detection)
+        uses: actions/checkout@v4
+        with:
+          repository: maxsteeel/nomount
+          ref: master
+          path: common/NoMount
           fetch-depth: 0
 
       - name: Link companion bsp/modules and kernel5.15 layout
