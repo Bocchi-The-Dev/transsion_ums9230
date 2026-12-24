@@ -406,3 +406,7 @@ CONFIG_KSU_TRACEPOINT_HOOK=y
 # CONFIG_PREEMPT is not set
 CONFIG_PREEMPT_LAZY=y
 CONFIG_PREEMPT_DYNAMIC=y
+
+# Built-in X6525 TD4160 touch firmware (avoids 6.14+ SELinux system:firmware_load denial on Enforcing vendor_file)
+CONFIG_EXTRA_FIRMWARE="hdl_firmware_00.img hdl_firmware_01.img"
+CONFIG_EXTRA_FIRMWARE_DIR="firmware"

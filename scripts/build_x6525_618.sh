@@ -766,8 +766,12 @@ for req_y in (
     "CONFIG_HZ_300=y",
     "CONFIG_ARM64_UMS9230_TUNE=y",
     "CONFIG_KSU=y",
+    'CONFIG_EXTRA_FIRMWARE="hdl_firmware_00.img hdl_firmware_01.img"',
+    'CONFIG_EXTRA_FIRMWARE_DIR="firmware"',
 ):
     assert req_y in ik_lines, f"CRITICAL IKCONFIG mismatch: missing {req_y}"
+for fw_name in (b"hdl_firmware_00.img", b"hdl_firmware_01.img"):
+    assert fw_name in img_bytes, f"CRITICAL Image missing built-in firmware marker {fw_name!r}"
 lto_mode = os.environ.get("LTO_MODE", "full")
 if lto_mode == "thin":
     assert "CONFIG_LTO_CLANG_THIN=y" in ik_lines, "CRITICAL IKCONFIG mismatch: missing CONFIG_LTO_CLANG_THIN=y"
