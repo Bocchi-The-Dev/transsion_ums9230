@@ -766,11 +766,20 @@ for req_y in (
     "CONFIG_HZ_300=y",
     "CONFIG_ARM64_UMS9230_TUNE=y",
     "CONFIG_KSU=y",
-    'CONFIG_EXTRA_FIRMWARE="hdl_firmware_00.img hdl_firmware_01.img"',
+    'CONFIG_EXTRA_FIRMWARE="hdl_firmware_00.img hdl_firmware_01.img focaltech_ts_fw.bin novatek_ts_fw.bin wcnmodem.bin gnssmodem.bin wifi_board_config.ini bt_configure_pskey.ini bt_configure_rf.ini fm_board_config.ini regulatory.db regulatory.db.p7s fsmaudio_params.bin fsmaudio_params_fast.bin fsmaudio_params_voip.bin"',
     'CONFIG_EXTRA_FIRMWARE_DIR="firmware"',
 ):
     assert req_y in ik_lines, f"CRITICAL IKCONFIG mismatch: missing {req_y}"
-for fw_name in (b"hdl_firmware_00.img", b"hdl_firmware_01.img"):
+for fw_name in (
+    b"hdl_firmware_00.img",
+    b"hdl_firmware_01.img",
+    b"focaltech_ts_fw.bin",
+    b"novatek_ts_fw.bin",
+    b"wcnmodem.bin",
+    b"gnssmodem.bin",
+    b"wifi_board_config.ini",
+    b"regulatory.db",
+):
     assert fw_name in img_bytes, f"CRITICAL Image missing built-in firmware marker {fw_name!r}"
 lto_mode = os.environ.get("LTO_MODE", "full")
 if lto_mode == "thin":
