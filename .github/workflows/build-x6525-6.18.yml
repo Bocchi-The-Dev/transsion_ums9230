@@ -37,15 +37,6 @@ jobs:
           sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /opt/hostedtoolcache/CodeQL || true
           df -h
 
-      - name: Add 16 GiB swapfile for Full LTO
-        run: |
-          sudo fallocate -l 16G /var/lto_swap
-          sudo chmod 600 /var/lto_swap
-          sudo mkswap /var/lto_swap
-          sudo swapon /var/lto_swap
-          free -h
-          df -h
-
       - name: Install host build dependencies
         run: |
           sudo apt-get update
