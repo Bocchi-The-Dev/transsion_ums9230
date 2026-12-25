@@ -43,8 +43,8 @@ CONFIG_SPRD_TIMER=m
 # CONFIG_IKHEADERS is not set
 # Unisoc UMS9230 BL31 zeroes x9 across PSCI_CPU_SUSPEND SMC, faulting nVHE
 # pKVM trace_hyp_enter(); disable KVM/virtualization & MTK gzvm.
-# CONFIG_VIRTUALIZATION is not set
-# CONFIG_KVM is not set
+CONFIG_VIRTUALIZATION=y
+ONFIG_KVM=y
 # CONFIG_MTK_GZVM is not set
 # Unisoc custom IOMMU (unisoc-iommu) does not register standard Linux iommu_ops;
 # keep deferred_probe_timeout=0 so of_iommu_xlate() does not stall dpu/sprd-drm probe.
