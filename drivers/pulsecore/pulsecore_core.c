@@ -803,6 +803,7 @@ static ssize_t profile_store(struct kobject *kobj, struct kobj_attribute *a,
 	    target == PC_PROFILE_PERFORMANCE)
 		pc_game_force_exit(false);
 	pc_apply_profile_all((enum pulsecore_profile)target);
+	pulsecore_darlink_kick();
 	pr_info("profile set to %s\n", pc_profile_names[target]);
 	return count;
 }

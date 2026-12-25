@@ -23,8 +23,11 @@ static void dl_apply(struct work_struct *work)
 
 	mutex_lock(&dl_lock);
 	if (dl_ops) {
-		err = dl_ops->set_game_mode(dl_force ||
-				(dl_auto && pulsecore_game_is_active()));
+		bool want_game = dl_force ||
+			(dl_auto && (pulsecore_game_is_active() ||
+				     pulsecore_profile() == PC_PROFILE_GAMING));
+
+		err = dl_ops->set_game_mode(want_game);
 		if (dl_dt2w >= 0) {
 			ret = dl_ops->set_dt2w(dl_dt2w);
 			err = err ? err : ret;

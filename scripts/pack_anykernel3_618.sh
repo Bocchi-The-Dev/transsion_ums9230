@@ -376,6 +376,33 @@ write_block_img() {
 }
 
 # ============================================================================
+# Device safety check (before any partition/super mutation)
+# ============================================================================
+IS_M5A=0;
+DTBO_UNSIGNED_WARN=0;
+CMDLINE_HW=\$(cat /proc/cmdline 2>/dev/null || true);
+SCID_STR=\$(tr '\0' ' ' < /proc/device-tree/sprd,sc-id 2>/dev/null || true);
+PROD_STR="\$(getprop ro.product.device 2>/dev/null)|\$(getprop ro.product.vendor.device 2>/dev/null)|\$(getprop ro.build.product 2>/dev/null)|\$(getprop ro.product.model 2>/dev/null)";
+case "\$CMDLINE_HW|\$SCID_STR|\$PROD_STR" in
+  *[Xx]6525*|*[Xx]6528*)
+    IS_M5A=0;
+    ;;
+  *androidboot.hardware=ums9230_1h10*|*"ums9230 1h10"*)
+    IS_M5A=1;
+    ;;
+  *)
+    case "\$(getprop ro.boot.hardware 2>/dev/null)|\$(getprop ro.hardware 2>/dev/null)" in
+      *ums9230_1h10*) IS_M5A=1 ;;
+    esac;
+    ;;
+esac;
+
+# v1.0 drops M5A touch and size limits: stop before anything is written
+if [ "\$IS_M5A" = "1" ]; then
+  abort "FreeYond M5A detected. This build is X6525 only.";
+fi;
+
+# ============================================================================
 # [0/4] Pre-flight vendor_dlkm\${SLOT} (ensure RW mapping + 4KB write probe)
 # ============================================================================
 VD_IMG_SZ=\$(wc -c < "\$AKHOME/vendor_dlkm.img");
@@ -453,30 +480,6 @@ fi;
 # ============================================================================
 # [1/4] boot\${SLOT}: Swap ONLY kernel Image (preserve ROM's generic ramdisk!)
 # ============================================================================
-IS_M5A=0;
-DTBO_UNSIGNED_WARN=0;
-CMDLINE_HW=\$(cat /proc/cmdline 2>/dev/null || true);
-SCID_STR=\$(tr '\0' ' ' < /proc/device-tree/sprd,sc-id 2>/dev/null || true);
-PROD_STR="\$(getprop ro.product.device 2>/dev/null)|\$(getprop ro.product.vendor.device 2>/dev/null)|\$(getprop ro.build.product 2>/dev/null)|\$(getprop ro.product.model 2>/dev/null)";
-case "\$CMDLINE_HW|\$SCID_STR|\$PROD_STR" in
-  *[Xx]6525*|*[Xx]6528*)
-    IS_M5A=0;
-    ;;
-  *androidboot.hardware=ums9230_1h10*|*"ums9230 1h10"*)
-    IS_M5A=1;
-    ;;
-  *)
-    case "\$(getprop ro.boot.hardware 2>/dev/null)|\$(getprop ro.hardware 2>/dev/null)" in
-      *ums9230_1h10*) IS_M5A=1 ;;
-    esac;
-    ;;
-esac;
-
-# v1.0 drops M5A touch and size limits: stop before anything is written
-if [ "\$IS_M5A" = "1" ]; then
-  abort "FreeYond M5A detected. This build is X6525 only.";
-fi;
-
 ui_print " ";
 ui_print "[1/4] Patching boot\${SLOT} (preserving ROM generic ramdisk)...";
 BOOT_BLK=\$(find_part_block boot) || abort "boot\${SLOT} block device not found!";
