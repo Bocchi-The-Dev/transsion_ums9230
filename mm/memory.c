@@ -78,6 +78,9 @@
 #include <linux/ptrace.h>
 #include <linux/vmalloc.h>
 #include <linux/sched/sysctl.h>
+#ifdef CONFIG_KSU_SUSFS_SUS_MAP
+#include <linux/susfs_def.h>
+#endif // #ifdef CONFIG_KSU_SUSFS_SUS_MAP
 
 #include <trace/events/kmem.h>
 #include <trace/hooks/mm.h>
@@ -7039,6 +7042,12 @@ static int __access_remote_vm(struct mm_struct *mm, unsigned long addr,
 
 	/* ignore errors, just check how much was successfully transferred */
 	while (len) {
+#ifdef CONFIG_KSU_SUSFS_SUS_MAP
+		struct vm_area_struct *sus_vma = vma_lookup(mm, addr);
+
+		if (sus_vma && sus_vma->vm_file && SUSFS_IS_INODE_SUS_MAP(file_inode(sus_vma->vm_file)))
+			break;
+#endif // #ifdef CONFIG_KSU_SUSFS_SUS_MAP
 		int bytes, offset;
 		void *maddr;
 		struct folio *folio;

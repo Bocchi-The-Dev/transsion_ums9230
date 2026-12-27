@@ -62,7 +62,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: tiann/KernelSU
-          ref: main
+          ref: a142d89611cdc1accbb633da050fee30673f4a2b
           path: common/KernelSU
           fetch-depth: 0
 

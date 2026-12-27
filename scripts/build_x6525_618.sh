@@ -101,6 +101,11 @@ if [ -d "$KERNEL_DIR/KernelSU/kernel" ]; then
   fi
 fi
 
+# Apply SUSFS to KernelSU (idempotent)
+if ! grep -q "KSU_SUSFS" "$KERNEL_DIR/KernelSU/kernel/Kconfig"; then
+  patch -d "$KERNEL_DIR/KernelSU" -p1 -F0 --no-backup-if-mismatch < "$KERNEL_DIR/susfs/10_enable_susfs_for_ksu.patch"
+fi
+
 # Wire built-in NoMount into fs/nomount before config/build
 if [ -d "$KERNEL_DIR/NoMount/kernel/src" ]; then
   echo "=== [0/6] Wiring built-in NoMount into fs/nomount ==="
@@ -783,6 +788,7 @@ for req_y in (
     "CONFIG_HZ_300=y",
     "CONFIG_ARM64_UMS9230_TUNE=y",
     "CONFIG_KSU=y",
+    "CONFIG_KSU_SUSFS=y",
     "CONFIG_NOMOUNT=y",
     "CONFIG_FW_LOADER_BUILTIN_FALLBACK=y",
     'CONFIG_EXTRA_FIRMWARE="X6525/hdl_firmware_00.img X6525/hdl_firmware_01.img X6525/focaltech_ts_fw.bin X6525/novatek_ts_fw.bin X6525/wcnmodem.bin X6525/gnssmodem.bin X6525/wifi_board_config.ini X6525/bt_configure_pskey.ini X6525/bt_configure_rf.ini X6525/fm_board_config.ini X6525/regulatory.db X6525/regulatory.db.p7s X6525/fsmaudio_params.bin X6525/fsmaudio_params_fast.bin X6525/fsmaudio_params_voip.bin"',
