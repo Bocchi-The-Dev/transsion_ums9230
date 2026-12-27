@@ -41,6 +41,7 @@
 *.o
 *.o.*
 *.patch
+!susfs/*.patch
 *.pyc
 *.rmeta
 *.rpm
