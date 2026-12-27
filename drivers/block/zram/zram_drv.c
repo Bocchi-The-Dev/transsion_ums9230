@@ -35,6 +35,9 @@
 #include <linux/part_stat.h>
 #include <linux/scatterlist.h>
 #include <linux/kernel_read_file.h>
+#include <linux/swap.h>
+#include <linux/uuid.h>
+#include <linux/pulsecore.h>
 
 #include "zram_drv.h"
 #include "zram_ioctl.h"
@@ -3246,26 +3249,41 @@ static void zram_reset_device(struct zram *zram)
 	reset_bdev(zram);
 }
 
-static ssize_t disksize_store(struct device *dev, struct device_attribute *attr,
-			      const char *buf, size_t len)
+static bool zram0_boot_tuned;
+
+static void zram_setup_pulsecore_comps_locked(struct zram *zram,
+					      int recomp_level)
 {
-	u64 disksize;
+	if (zcomp_available_algorithm(default_compressor)) {
+		comp_algorithm_set(zram, ZRAM_PRIMARY_COMP, default_compressor);
+		comp_params_reset(zram, ZRAM_PRIMARY_COMP);
+	}
+
+#ifdef CONFIG_ZRAM_MULTI_COMP
+	if (!zram->comp_algs[ZRAM_SECONDARY_COMP] &&
+	    zcomp_available_algorithm("zstd")) {
+		char *sec = kstrdup("zstd", GFP_KERNEL);
+
+		if (sec) {
+			comp_algorithm_set(zram, ZRAM_SECONDARY_COMP, sec);
+			comp_params_reset(zram, ZRAM_SECONDARY_COMP);
+			zram->params[ZRAM_SECONDARY_COMP].level =
+				clamp(recomp_level, 1, 3);
+		}
+	}
+#endif
+}
+
+static int zram_init_device_locked(struct zram *zram, u64 disksize)
+{
 	struct zcomp *comp;
-	struct zram *zram = dev_to_zram(dev);
 	int err;
 	u32 prio;
 
-	disksize = memparse(buf, NULL);
+	disksize = PAGE_ALIGN(disksize);
 	if (!disksize)
 		return -EINVAL;
 
-	guard(rwsem_write)(&zram->init_lock);
-	if (init_done(zram)) {
-		pr_info("Cannot change disksize for initialized device\n");
-		return -EBUSY;
-	}
-
-	disksize = PAGE_ALIGN(disksize);
 	if (!zram_meta_alloc(zram, disksize))
 		return -ENOMEM;
 
@@ -3289,15 +3307,350 @@ static ssize_t disksize_store(struct device *dev, struct device_attribute *attr,
 		zram->num_active_comps++;
 	}
 	zram->disksize = disksize;
-	set_capacity_and_notify(zram->disk, zram->disksize >> SECTOR_SHIFT);
-
-	return len;
+	return 0;
 
 out_free_comps:
 	zram_destroy_comps(zram);
 	zram_meta_free(zram, disksize);
 	return err;
 }
+
+static ssize_t disksize_store(struct device *dev, struct device_attribute *attr,
+			      const char *buf, size_t len)
+{
+	u64 disksize;
+	u64 saved_limit_pages;
+	struct zram *zram = dev_to_zram(dev);
+	bool did_boot_tune = false;
+	int err;
+
+	disksize = memparse(buf, NULL);
+	if (!disksize)
+		return -EINVAL;
+
+	guard(rwsem_write)(&zram->init_lock);
+	if (init_done(zram)) {
+		pr_info("Cannot change disksize for initialized device\n");
+		return -EBUSY;
+	}
+
+	saved_limit_pages = zram->limit_pages;
+
+	if (zram->disk->first_minor == 0 && !zram0_boot_tuned) {
+		if (pulsecore_mempulse_zram_auto_enabled()) {
+			u64 pc_disksize = 0, pc_mem_limit = 0;
+			int pc_recomp_lvl = 1;
+
+			did_boot_tune = true;
+			pulsecore_mempulse_zram_boot_cfg(&pc_disksize,
+							 &pc_mem_limit,
+							 &pc_recomp_lvl);
+			zram_setup_pulsecore_comps_locked(zram, pc_recomp_lvl);
+			if (pc_disksize)
+				disksize = pc_disksize;
+			if (pc_mem_limit)
+				zram->limit_pages =
+					PAGE_ALIGN(pc_mem_limit) >> PAGE_SHIFT;
+			pr_info("zram0: PulseCore boot-tuned disk=%lluMiB limit=%lluMiB prim=%s sec=%s lvl=%d\n",
+				disksize >> 20,
+				(u64)zram->limit_pages << (PAGE_SHIFT - 20),
+				zram->comp_algs[ZRAM_PRIMARY_COMP] ?: "none",
+#ifdef CONFIG_ZRAM_MULTI_COMP
+				zram->comp_algs[ZRAM_SECONDARY_COMP] ?: "none",
+#else
+				"none",
+#endif
+				pc_recomp_lvl);
+		}
+	}
+
+	err = zram_init_device_locked(zram, disksize);
+	if (err) {
+		if (did_boot_tune)
+			zram->limit_pages = saved_limit_pages;
+		return err;
+	}
+
+	if (zram->disk->first_minor == 0)
+		zram0_boot_tuned = true;
+
+	set_capacity_and_notify(zram->disk, zram->disksize >> SECTOR_SHIFT);
+
+	return len;
+}
+
+#if IS_BUILTIN(CONFIG_ZRAM)
+int zram_pulsecore_auto_activate(u64 disksize, u64 mem_limit, int recomp_level)
+{
+	struct zram *zram;
+	struct page *hdr_page = NULL;
+	union swap_header *hdr;
+	dev_t devt;
+	int ret;
+
+	if (disksize < 2 * PAGE_SIZE)
+		return -EINVAL;
+
+	if (total_swap_pages > 0)
+		return 0;
+
+	mutex_lock(&zram_index_mutex);
+	zram = idr_find(&zram_index_idr, 0);
+	if (!zram) {
+		mutex_unlock(&zram_index_mutex);
+		return -ENODEV;
+	}
+	down_write(&zram->init_lock);
+	mutex_unlock(&zram_index_mutex);
+
+	if (init_done(zram) || total_swap_pages > 0) {
+		up_write(&zram->init_lock);
+		return 0;
+	}
+
+	zram_setup_pulsecore_comps_locked(zram, recomp_level);
+	if (mem_limit)
+		zram->limit_pages = PAGE_ALIGN(mem_limit) >> PAGE_SHIFT;
+
+	ret = zram_init_device_locked(zram, disksize);
+	if (ret) {
+		zram->limit_pages = 0;
+		up_write(&zram->init_lock);
+		return ret;
+	}
+
+	hdr_page = alloc_page(GFP_KERNEL | __GFP_ZERO);
+	if (!hdr_page) {
+		zram->limit_pages = 0;
+		zram_destroy_comps(zram);
+		zram_meta_free(zram, zram->disksize);
+		zram->disksize = 0;
+		up_write(&zram->init_lock);
+		return -ENOMEM;
+	}
+
+	hdr = kmap_local_page(hdr_page);
+	hdr->info.version = 1;
+	hdr->info.last_page = (u32)((zram->disksize >> PAGE_SHIFT) - 1);
+	hdr->info.nr_badpages = 0;
+	generate_random_uuid(hdr->info.sws_uuid);
+	memcpy(hdr->magic.magic, "SWAPSPACE2", 10);
+	kunmap_local(hdr);
+
+	ret = zram_write_page(zram, hdr_page, 0);
+	__free_page(hdr_page);
+	if (ret) {
+		zram->limit_pages = 0;
+		zram_destroy_comps(zram);
+		zram_meta_free(zram, zram->disksize);
+		zram->disksize = 0;
+		up_write(&zram->init_lock);
+		return ret;
+	}
+
+	slot_lock(zram, 0);
+	mark_slot_accessed(zram, 0);
+	slot_unlock(zram, 0);
+
+	zram0_boot_tuned = true;
+	devt = disk_devt(zram->disk);
+	set_capacity_and_notify(zram->disk, zram->disksize >> SECTOR_SHIFT);
+	pr_info("zram0: PulseCore auto-activated disk=%lluMiB limit=%lluMiB prim=%s sec=%s lvl=%d\n",
+		zram->disksize >> 20,
+		(u64)zram->limit_pages << (PAGE_SHIFT - 20),
+		zram->comp_algs[ZRAM_PRIMARY_COMP] ?: "none",
+#ifdef CONFIG_ZRAM_MULTI_COMP
+		zram->comp_algs[ZRAM_SECONDARY_COMP] ?: "none",
+#else
+		"none",
+#endif
+		recomp_level);
+	up_write(&zram->init_lock);
+
+	ret = kernel_swapon_bdev(devt, "/dev/block/zram0",
+				 SWAP_FLAG_DISCARD | SWAP_FLAG_DISCARD_PAGES);
+	if (ret == -EBUSY) {
+		ret = 0;
+	} else if (ret) {
+		mutex_lock(&zram_index_mutex);
+		zram = idr_find(&zram_index_idr, 0);
+		if (zram) {
+			mutex_lock(&zram->disk->open_mutex);
+			if (!disk_openers(zram->disk) && !zram->claim) {
+				zram->claim = true;
+				mutex_unlock(&zram->disk->open_mutex);
+				sync_blockdev(zram->disk->part0);
+				zram_reset_device(zram);
+				mutex_lock(&zram->disk->open_mutex);
+				zram->claim = false;
+			}
+			mutex_unlock(&zram->disk->open_mutex);
+		}
+		mutex_unlock(&zram_index_mutex);
+	}
+	return ret;
+}
+EXPORT_SYMBOL_GPL(zram_pulsecore_auto_activate);
+
+int zram_pulsecore_recompress(u32 age_sec, bool idle_only, bool huge_only,
+			      u64 max_pages, u32 threshold,
+			      u64 *recompressed_out)
+{
+#ifdef CONFIG_ZRAM_MULTI_COMP
+	struct zram *zram;
+	struct zram_pp_ctl *ctl = NULL;
+	struct zram_pp_slot *pps;
+	struct page *page = NULL;
+	u32 mode = 0, prio = ZRAM_SECONDARY_COMP, prio_max;
+	u64 budget = max_pages ? max_pages : 256;
+	u64 before_budget = budget;
+	int ret = 0;
+
+	if (recompressed_out)
+		*recompressed_out = 0;
+
+	if (idle_only)
+		mode |= RECOMPRESS_IDLE;
+	if (huge_only)
+		mode |= RECOMPRESS_HUGE;
+	if (!mode)
+		return -EINVAL;
+
+	mutex_lock(&zram_index_mutex);
+	zram = idr_find(&zram_index_idr, 0);
+	if (!zram) {
+		mutex_unlock(&zram_index_mutex);
+		return -ENODEV;
+	}
+	down_read(&zram->init_lock);
+	mutex_unlock(&zram_index_mutex);
+
+	if (!init_done(zram) || zram->num_active_comps <= ZRAM_SECONDARY_COMP) {
+		up_read(&zram->init_lock);
+		return -ENODEV;
+	}
+
+	if (threshold >= huge_class_size) {
+		up_read(&zram->init_lock);
+		return -EINVAL;
+	}
+
+	if (atomic_xchg(&zram->pp_in_progress, 1)) {
+		up_read(&zram->init_lock);
+		return -EAGAIN;
+	}
+
+	if (age_sec > 0 && IS_ENABLED(CONFIG_ZRAM_TRACK_ENTRY_ACTIME)) {
+		time64_t uptime = ktime_get_boottime_seconds();
+
+		if (uptime > age_sec)
+			mark_idle(zram, uptime - age_sec);
+	}
+
+	prio_max = zram->num_active_comps;
+	page = alloc_page(GFP_KERNEL);
+	if (!page) {
+		ret = -ENOMEM;
+		goto out;
+	}
+
+	ctl = init_pp_ctl();
+	if (!ctl) {
+		ret = -ENOMEM;
+		goto out;
+	}
+
+	scan_slots_for_recompress(zram, mode, prio_max, ctl);
+
+	while ((pps = select_pp_slot(ctl))) {
+		int err = 0;
+
+		if (!budget || pulsecore_mempulse_recomp_should_abort()) {
+			release_pp_slot(zram, pps);
+			break;
+		}
+
+		slot_lock(zram, pps->index);
+		if (!test_slot_flag(zram, pps->index, ZRAM_PP_SLOT))
+			goto next;
+
+		if (zram_prefetch_cache_exist(zram, pps->index))
+			goto next;
+
+		err = recompress_slot(zram, pps->index, page,
+				      &budget, threshold, prio, prio_max);
+next:
+		slot_unlock(zram, pps->index);
+		release_pp_slot(zram, pps);
+
+		if (err) {
+			ret = err;
+			break;
+		}
+
+		cond_resched();
+	}
+
+out:
+	if (recompressed_out)
+		*recompressed_out = before_budget - budget;
+	if (page)
+		__free_page(page);
+	release_pp_ctl(zram, ctl);
+	atomic_set(&zram->pp_in_progress, 0);
+	up_read(&zram->init_lock);
+	return ret;
+#else
+	if (recompressed_out)
+		*recompressed_out = 0;
+	return -EOPNOTSUPP;
+#endif
+}
+EXPORT_SYMBOL_GPL(zram_pulsecore_recompress);
+
+int zram_pulsecore_get_info(char *prim, size_t prim_sz,
+			    char *sec, size_t sec_sz,
+			    u64 *disksize, u64 *mem_limit,
+			    u64 *orig_pages, u64 *compr_bytes,
+			    u64 *huge_pages)
+{
+	struct zram *zram;
+
+	mutex_lock(&zram_index_mutex);
+	zram = idr_find(&zram_index_idr, 0);
+	if (!zram) {
+		mutex_unlock(&zram_index_mutex);
+		return -ENODEV;
+	}
+	down_read(&zram->init_lock);
+	mutex_unlock(&zram_index_mutex);
+
+	if (prim && prim_sz)
+		strscpy(prim, zram->comp_algs[ZRAM_PRIMARY_COMP] ?: "none",
+			prim_sz);
+	if (sec && sec_sz)
+#ifdef CONFIG_ZRAM_MULTI_COMP
+		strscpy(sec, zram->comp_algs[ZRAM_SECONDARY_COMP] ?: "none",
+			sec_sz);
+#else
+		strscpy(sec, "none", sec_sz);
+#endif
+	if (disksize)
+		*disksize = zram->disksize;
+	if (mem_limit)
+		*mem_limit = (u64)zram->limit_pages << PAGE_SHIFT;
+	if (orig_pages)
+		*orig_pages = (u64)atomic64_read(&zram->stats.pages_stored);
+	if (compr_bytes)
+		*compr_bytes = (u64)atomic64_read(&zram->stats.compr_data_size);
+	if (huge_pages)
+		*huge_pages = (u64)atomic64_read(&zram->stats.huge_pages);
+
+	up_read(&zram->init_lock);
+	return 0;
+}
+EXPORT_SYMBOL_GPL(zram_pulsecore_get_info);
+#endif /* IS_BUILTIN(CONFIG_ZRAM) */
 
 static ssize_t reset_store(struct device *dev,
 		struct device_attribute *attr, const char *buf, size_t len)

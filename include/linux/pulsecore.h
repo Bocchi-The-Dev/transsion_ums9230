@@ -263,6 +263,10 @@ unsigned int pulsecore_mempulse_swap_cluster(struct task_struct *task,
 					     unsigned int base_cluster);
 unsigned long long pulsecore_mempulse_scale_slab_scan(unsigned long long delta,
 						      int priority);
+bool pulsecore_mempulse_zram_auto_enabled(void);
+void pulsecore_mempulse_zram_boot_cfg(u64 *disksize, u64 *mem_limit,
+				      int *recomp_level);
+bool pulsecore_mempulse_recomp_should_abort(void);
 #else
 static inline int pulsecore_mempulse_effective_swappiness(int base)
 {
@@ -292,6 +296,52 @@ static inline unsigned long long
 pulsecore_mempulse_scale_slab_scan(unsigned long long delta, int priority)
 {
 	return delta;
+}
+static inline bool pulsecore_mempulse_zram_auto_enabled(void)
+{
+	return false;
+}
+static inline void pulsecore_mempulse_zram_boot_cfg(u64 *disksize,
+						    u64 *mem_limit,
+						    int *recomp_level)
+{
+}
+static inline bool pulsecore_mempulse_recomp_should_abort(void)
+{
+	return true;
+}
+#endif
+
+#if IS_BUILTIN(CONFIG_ZRAM)
+int zram_pulsecore_auto_activate(u64 disksize, u64 mem_limit, int recomp_level);
+int zram_pulsecore_recompress(u32 age_sec, bool idle_only, bool huge_only,
+			      u64 max_pages, u32 threshold,
+			      u64 *recompressed_out);
+int zram_pulsecore_get_info(char *prim, size_t prim_sz,
+			    char *sec, size_t sec_sz,
+			    u64 *disksize, u64 *mem_limit,
+			    u64 *orig_pages, u64 *compr_bytes,
+			    u64 *huge_pages);
+#else
+static inline int zram_pulsecore_auto_activate(u64 disksize, u64 mem_limit,
+					       int recomp_level)
+{
+	return -ENODEV;
+}
+static inline int zram_pulsecore_recompress(u32 age_sec, bool idle_only,
+					    bool huge_only, u64 max_pages,
+					    u32 threshold,
+					    u64 *recompressed_out)
+{
+	return -ENODEV;
+}
+static inline int zram_pulsecore_get_info(char *prim, size_t prim_sz,
+					  char *sec, size_t sec_sz,
+					  u64 *disksize, u64 *mem_limit,
+					  u64 *orig_pages, u64 *compr_bytes,
+					  u64 *huge_pages)
+{
+	return -ENODEV;
 }
 #endif
 

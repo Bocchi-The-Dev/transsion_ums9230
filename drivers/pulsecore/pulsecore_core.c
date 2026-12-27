@@ -445,6 +445,7 @@ void pulsecore_set_screen_state(bool on)
 
 	pulsecore_framepulse_on_screen_state(on);
 	pulsecore_thermflow_on_screen_state(on);
+	pulsecore_mempulse_on_screen_state(on);
 	atomic_notifier_call_chain(&pc_screen_notifier_list,
 				   on ? 1UL : 0UL, NULL);
 }

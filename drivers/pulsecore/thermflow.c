@@ -134,6 +134,13 @@ int pulsecore_thermflow_gpu_temp_mc(void)
 }
 EXPORT_SYMBOL_GPL(pulsecore_thermflow_gpu_temp_mc);
 
+int tf_battery_soc(void)
+{
+	if (!atomic_read(&tf_metrics_valid))
+		return -1;
+	return clamp(atomic_read(&tf_state_soc), 0, 100);
+}
+
 static void tf_apply_profile(const struct pc_profile_data *cfg)
 {
 	WRITE_ONCE(max_current_ua, cfg->tf_max_current_ua);

@@ -525,7 +525,7 @@ vm_str = next(iter(vermagics)) or ""
 assert vm_str.startswith(f"{exp_krel} "), f"Unexpected module vermagic: {vm_str!r} (expected prefix {exp_krel!r})"
 assert "-dirty" not in vm_str and "+" not in vm_str, f"Unclean module vermagic: {vm_str!r}"
 
-# M1 vendor_boot seed patterns (X6525 Core SoC + early sprd_trng + Display + omnivision_tcm + Chargers/FGU + ZRAM)
+# M1 vendor_boot seed patterns (X6525 Core SoC + early sprd_trng + Display + omnivision_tcm + Chargers/FGU; ZRAM/ZSMALLOC built-in)
 vb_seeds = [
     "sysdump", "unisoc_mm_emem", "unisoc_mm_reclaim",
     "sprd_wdt_fiq", "sprd_sip_svc", "sprd_systimer", "sprd_time_sync", "sprd_time_sync_cp",
@@ -550,7 +550,6 @@ vb_seeds = [
     "omnivision_tcm-modules", "novatek_nt36528_spi_ts", "focaltech_touch-modules", "chipone_icnl9916",
     "sprd_battery_info", "sc27xx_fuel_gauge", "aw32257_charger", "sc76930_charger",
     "bq2560x-charger", "eta6937-charger", "sc27xx_fast_charger", "sprd-charger-manager",
-    "zsmalloc", "zram",
 ]
 
 vb_set = set()
@@ -758,9 +757,15 @@ for req_y in (
     "CONFIG_DEFAULT_FQ_CODEL=y",
     "CONFIG_TCP_CONG_BBR3=y",
     "CONFIG_DEFAULT_BBR3=y",
-    "CONFIG_ZRAM_DEF_COMP_LZ4=y",
+    "CONFIG_ZSMALLOC=y",
+    "CONFIG_ZRAM=y",
+    "CONFIG_ZRAM_BACKEND_LZ4KD=y",
+    "CONFIG_ZRAM_DEF_COMP_LZ4KD=y",
+    'CONFIG_ZRAM_DEF_COMP="lz4kd"',
     "CONFIG_ZRAM_BACKEND_LZ4HC=y",
+    "CONFIG_ZRAM_BACKEND_ZSTD=y",
     "CONFIG_ZRAM_MULTI_COMP=y",
+    "CONFIG_ZRAM_TRACK_ENTRY_ACTIME=y",
     "CONFIG_EROFS_FS_ZIP_ACCEL=y",
     "CONFIG_SCHED_PROXY_EXEC=y",
     "CONFIG_PER_VMA_LOCK=y",
