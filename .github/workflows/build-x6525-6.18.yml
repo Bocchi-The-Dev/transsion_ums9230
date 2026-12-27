@@ -53,7 +53,7 @@ jobs:
       - name: Checkout companion Unisoc 6.18 modules
         uses: actions/checkout@v4
         with:
-          repository: Seuj09/android_kernel_modules_and_devicetree_realme_ums9230
+          repository: Bocchi-The-Dev/android_kernel_modules_and_devicetree_realme_ums9230
           ref: x6525-6.18
           path: companion
           fetch-depth: 1
