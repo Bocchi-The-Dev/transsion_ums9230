@@ -3488,11 +3488,12 @@ err:
 	return ERR_PTR(err);
 }
 
-SYSCALL_DEFINE2(swapon, const char __user *, specialfile, int, swap_flags)
+static char kernel_swapon_holder;
+
+static int __do_swapon(struct file *swap_file, const char *display_name,
+		       int swap_flags)
 {
 	struct swap_info_struct *si;
-	struct filename *name;
-	struct file *swap_file = NULL;
 	struct address_space *mapping;
 	struct dentry *dentry;
 	int prio;
@@ -3509,34 +3510,19 @@ SYSCALL_DEFINE2(swapon, const char __user *, specialfile, int, swap_flags)
 	bool inced_nr_rotate_swap = false;
 	bool hibernation_swap = false;
 
-	if (swap_flags & ~SWAP_FLAGS_VALID)
-		return -EINVAL;
-
-	if (!capable(CAP_SYS_ADMIN))
-		return -EPERM;
-
-	if (!swap_avail_heads)
+	if (!swap_avail_heads) {
+		filp_close(swap_file, NULL);
 		return -ENOMEM;
+	}
 
 	si = alloc_swap_info();
-	if (IS_ERR(si))
+	if (IS_ERR(si)) {
+		filp_close(swap_file, NULL);
 		return PTR_ERR(si);
+	}
 
 	INIT_WORK(&si->discard_work, swap_discard_work);
 	INIT_WORK(&si->reclaim_work, swap_reclaim_work);
-
-	name = getname(specialfile);
-	if (IS_ERR(name)) {
-		error = PTR_ERR(name);
-		name = NULL;
-		goto bad_swap;
-	}
-	swap_file = file_open_name(name, O_RDWR | O_LARGEFILE | O_EXCL, 0);
-	if (IS_ERR(swap_file)) {
-		error = PTR_ERR(swap_file);
-		swap_file = NULL;
-		goto bad_swap;
-	}
 
 	si->swap_file = swap_file;
 	mapping = swap_file->f_mapping;
@@ -3566,7 +3552,7 @@ SYSCALL_DEFINE2(swapon, const char __user *, specialfile, int, swap_flags)
 	if (IS_ENCRYPTED(inode)) {
 		pr_warn_once(
 			"Filesystem-level encrypted swapfile '%s' is unsupported. Create a loop device over it, or use dm-crypt\n",
-			name->name);
+			display_name);
 		error = -EINVAL;
 		goto bad_swap_unlock_inode;
 	}
@@ -3719,7 +3705,7 @@ SYSCALL_DEFINE2(swapon, const char __user *, specialfile, int, swap_flags)
 	enable_swap_info(si, prio, swap_map, cluster_info, zeromap);
 
 	pr_info("Adding %luk swap on %s.  Priority:%d extents:%d across:%lluk %s%s%s%s\n",
-		K((unsigned long)si->pages), name->name, si->prio, nr_extents,
+		K((unsigned long)si->pages), display_name, si->prio, nr_extents,
 		K((unsigned long long)span),
 		(si->flags & SWP_SOLIDSTATE) ? "SS" : "",
 		(si->flags & SWP_DISCARDABLE) ? "D" : "",
@@ -3757,12 +3743,96 @@ bad_swap:
 out:
 	if (!IS_ERR_OR_NULL(folio))
 		folio_release_kmap(folio, swap_header);
-	if (name)
-		putname(name);
 	if (inode)
 		inode_unlock(inode);
 	return error;
 }
+
+SYSCALL_DEFINE2(swapon, const char __user *, specialfile, int, swap_flags)
+{
+	struct filename *name;
+	struct file *swap_file;
+	int error;
+
+	if (swap_flags & ~SWAP_FLAGS_VALID)
+		return -EINVAL;
+
+	if (!capable(CAP_SYS_ADMIN))
+		return -EPERM;
+
+	if (!swap_avail_heads)
+		return -ENOMEM;
+
+	name = getname(specialfile);
+	if (IS_ERR(name))
+		return PTR_ERR(name);
+
+	swap_file = file_open_name(name, O_RDWR | O_LARGEFILE | O_EXCL, 0);
+	if (IS_ERR(swap_file)) {
+		error = PTR_ERR(swap_file);
+		putname(name);
+		return error;
+	}
+
+	error = __do_swapon(swap_file, name->name, swap_flags);
+	putname(name);
+	return error;
+}
+
+int kernel_swapon_bdev(dev_t devt, const char *dev_path, int swap_flags)
+{
+	struct file *swap_file = ERR_PTR(-ENOENT);
+	const char *label = dev_path ? dev_path : "zram0";
+
+	if (swap_flags & ~SWAP_FLAGS_VALID)
+		return -EINVAL;
+
+	if (!swap_avail_heads)
+		return -ENOMEM;
+
+	if (dev_path) {
+		swap_file = filp_open(dev_path, O_RDWR | O_LARGEFILE | O_EXCL, 0);
+		if (IS_ERR(swap_file) && PTR_ERR(swap_file) == -EBUSY)
+			return -EBUSY;
+		if (!IS_ERR(swap_file) &&
+		    (!S_ISBLK(swap_file->f_mapping->host->i_mode) ||
+		     file_bdev(swap_file)->bd_dev != devt)) {
+			filp_close(swap_file, NULL);
+			swap_file = ERR_PTR(-ENODEV);
+		}
+	}
+	if (IS_ERR(swap_file)) {
+		swap_file = filp_open("/dev/zram0",
+				      O_RDWR | O_LARGEFILE | O_EXCL, 0);
+		if (IS_ERR(swap_file) && PTR_ERR(swap_file) == -EBUSY)
+			return -EBUSY;
+		if (!IS_ERR(swap_file)) {
+			if (S_ISBLK(swap_file->f_mapping->host->i_mode) &&
+			    file_bdev(swap_file)->bd_dev == devt) {
+				label = "/dev/zram0";
+			} else {
+				filp_close(swap_file, NULL);
+				swap_file = ERR_PTR(-ENODEV);
+			}
+		}
+	}
+	if (IS_ERR(swap_file)) {
+		swap_file = bdev_file_open_by_dev(devt,
+						  BLK_OPEN_READ |
+						  BLK_OPEN_WRITE |
+						  BLK_OPEN_EXCL,
+						  &kernel_swapon_holder, NULL);
+		if (IS_ERR(swap_file))
+			return PTR_ERR(swap_file);
+		label = "bdev:zram0";
+	}
+
+	if (S_ISBLK(swap_file->f_mapping->host->i_mode))
+		invalidate_bdev(file_bdev(swap_file));
+
+	return __do_swapon(swap_file, label, swap_flags);
+}
+EXPORT_SYMBOL_GPL(kernel_swapon_bdev);
 
 void si_swapinfo(struct sysinfo *val)
 {

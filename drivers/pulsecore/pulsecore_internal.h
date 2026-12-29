@@ -127,12 +127,14 @@ int __init darlink_init(struct kobject *root);
 int __init thermflow_init(void);
 void thermflow_exit(void);
 int tf_telemetry_snprint(char *buf, size_t size);
+int tf_battery_soc(void);
 void pulsecore_thermflow_set_external_bypass(bool enable);
 void pulsecore_thermflow_on_screen_state(bool on);
 #else
 static inline int __init thermflow_init(void) { return 0; }
 static inline void thermflow_exit(void) { }
 static inline int tf_telemetry_snprint(char *buf, size_t size) { return 0; }
+static inline int tf_battery_soc(void) { return -1; }
 static inline void pulsecore_thermflow_set_external_bypass(bool enable) { }
 static inline void pulsecore_thermflow_on_screen_state(bool on) { }
 #endif
@@ -142,6 +144,7 @@ int __init mempulse_init(void);
 void mempulse_exit(void);
 bool mp_task_group_in_fg_chain(struct task_struct *task);
 int mp_telemetry_snprint(char *buf, size_t size);
+void pulsecore_mempulse_on_screen_state(bool on);
 #else
 static inline int __init mempulse_init(void) { return 0; }
 static inline void mempulse_exit(void) { }
@@ -150,6 +153,7 @@ static inline bool mp_task_group_in_fg_chain(struct task_struct *task)
 	return false;
 }
 static inline int mp_telemetry_snprint(char *buf, size_t size) { return 0; }
+static inline void pulsecore_mempulse_on_screen_state(bool on) { }
 #endif
 
 #ifdef CONFIG_PULSECORE_MEMSCHED

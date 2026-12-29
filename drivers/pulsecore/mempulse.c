@@ -18,6 +18,8 @@
 #include <linux/cred.h>
 #include <linux/rcupdate.h>
 #include <linux/sched/signal.h>
+#include <linux/workqueue.h>
+#include <linux/jiffies.h>
 #include "pulsecore_internal.h"
 
 /* MGLRU doc: default 0 lets Android lmkd manage pressure; > 3000 ms risks OOMs. */
@@ -36,6 +38,29 @@ static unsigned int compact_gate	= 1;
 static unsigned int swapflow_enabled	= 1;
 static unsigned int fg_swap_cluster	= 2;	/* 4 pages = 16 KiB */
 static unsigned int slabshield_enabled	= 1;
+
+/* Helix Auto-ZRAM (lz4kd primary + zstd secondary + adaptive recompression) */
+static unsigned int zram_auto		= 1;
+static unsigned int zram_recomp_enabled	= 1;
+static unsigned int zram_recomp_level	= 1;	/* zstd level 1..3 */
+static atomic_t mp_active_wq		= ATOMIC_INIT(0);
+static atomic_t mp_zram_boot_activated	= ATOMIC_INIT(0);
+static atomic_t mp_recomp_screen_off_pass = ATOMIC_INIT(0);
+static atomic64_t mp_recomp_runs	= ATOMIC64_INIT(0);
+static atomic64_t mp_recomp_pages	= ATOMIC64_INIT(0);
+static atomic64_t mp_recomp_skips	= ATOMIC64_INIT(0);
+
+#define MP_ZRAM_BOOT_DELAY_S		15U
+#define MP_ZRAM_RECOMP_OFF_DELAY_S	30U
+#define MP_ZRAM_RECOMP_OFF_PERIOD_S	300U
+#define MP_ZRAM_RECOMP_ON_PERIOD_S	180U
+#define MP_ZRAM_IDLE_AGE_S		120U
+#define MP_ZRAM_RECOMP_LOW_BATT_PCT	15
+
+static void mp_zram_boot_work_fn(struct work_struct *work);
+static void mp_zram_recomp_work_fn(struct work_struct *work);
+static DECLARE_DELAYED_WORK(mp_zram_boot_dwork, mp_zram_boot_work_fn);
+static DECLARE_DELAYED_WORK(mp_zram_recomp_dwork, mp_zram_recomp_work_fn);
 
 /* 100% lock-free deduplicated foreground-chain TGID ring buffer (4 entries). */
 static pid_t fg_tgid_ring[MP_FG_CHAIN_MAX];
@@ -453,6 +478,201 @@ unsigned long long pulsecore_mempulse_scale_slab_scan(unsigned long long delta,
 }
 EXPORT_SYMBOL_GPL(pulsecore_mempulse_scale_slab_scan);
 
+/*
+ * Dynamic RAM-tier ZRAM sizing across all UMS9230 variants (2 GB - 8 GB+):
+ *   <= 2.5 GB (~2 GB): disk = 100% RAM,     mem_limit = 60% RAM
+ *   <= 3.5 GB (~3 GB): disk = 100% RAM,     mem_limit = 60% RAM
+ *   <= 5.0 GB (~4 GB): disk = 4 GiB (100%), mem_limit = 55% RAM
+ *   <= 7.0 GB (~6 GB): disk = 4 GiB (~67%), mem_limit = 50% RAM
+ *   >  7.0 GB (8 GB+): disk = 4 GiB (~50%), mem_limit = 45% RAM
+ */
+static void mp_calc_zram_tier(u64 *disksize, u64 *mem_limit)
+{
+	u64 ram_bytes = (u64)pc_totalram_pages() << PAGE_SHIFT;
+	u64 ram_mb = ram_bytes >> 20;
+	u64 disk, limit;
+
+	if (ram_mb <= 2560ULL) {
+		disk = ram_bytes;
+		limit = (ram_bytes * 60ULL) / 100ULL;
+	} else if (ram_mb <= 3584ULL) {
+		disk = ram_bytes;
+		limit = (ram_bytes * 60ULL) / 100ULL;
+	} else if (ram_mb <= 5120ULL) {
+		disk = max_t(u64, ram_bytes, 4ULL << 30);
+		limit = (ram_bytes * 55ULL) / 100ULL;
+	} else if (ram_mb <= 7168ULL) {
+		disk = 4ULL << 30;
+		limit = (ram_bytes * 50ULL) / 100ULL;
+	} else {
+		disk = 4ULL << 30;
+		limit = (ram_bytes * 45ULL) / 100ULL;
+	}
+
+	if (disksize)
+		*disksize = PAGE_ALIGN(max_t(u64, disk, 256ULL << 20));
+	if (mem_limit)
+		*mem_limit = PAGE_ALIGN(max_t(u64, limit, 128ULL << 20));
+}
+
+bool pulsecore_mempulse_zram_auto_enabled(void)
+{
+	return pc_running() && atomic_read(&mp_enabled) &&
+	       READ_ONCE(zram_auto) != 0;
+}
+EXPORT_SYMBOL_GPL(pulsecore_mempulse_zram_auto_enabled);
+
+void pulsecore_mempulse_zram_boot_cfg(u64 *disksize, u64 *mem_limit,
+				      int *recomp_level)
+{
+	mp_calc_zram_tier(disksize, mem_limit);
+	if (recomp_level)
+		*recomp_level = (int)clamp_t(unsigned int,
+					     READ_ONCE(zram_recomp_level),
+					     1U, 3U);
+}
+EXPORT_SYMBOL_GPL(pulsecore_mempulse_zram_boot_cfg);
+
+bool pulsecore_mempulse_recomp_should_abort(void)
+{
+	int soc;
+
+	if (!pc_running() || !atomic_read(&mp_enabled) ||
+	    !READ_ONCE(zram_recomp_enabled))
+		return true;
+
+	if (pulsecore_game_is_active() ||
+	    pulsecore_profile() == PC_PROFILE_GAMING)
+		return true;
+
+	if (pulsecore_guard_is_degraded())
+		return true;
+
+	/* Pause under thermal throttling or hot charging (< 75% DualTherm headroom). */
+	if (pulsecore_thermflow_headroom() < ((PC_FP_ONE * 3U) / 4U))
+		return true;
+
+	soc = tf_battery_soc();
+	if (soc >= 0 && soc <= MP_ZRAM_RECOMP_LOW_BATT_PCT)
+		return true;
+
+	/* Immediately yield if the screen wakes during a screen-off batch. */
+	if (atomic_read(&mp_recomp_screen_off_pass) && pulsecore_screen_is_on())
+		return true;
+
+	if (pulsecore_screen_is_on() &&
+	    (pulsecore_framepulse_boost_active() ||
+	     pulsecore_framepulse_launch_active() ||
+	     pulsecore_memsched_pressure() >= 512))
+		return true;
+
+	return false;
+}
+EXPORT_SYMBOL_GPL(pulsecore_mempulse_recomp_should_abort);
+
+static void mp_zram_boot_work_fn(struct work_struct *work)
+{
+	u64 disksize = 0, mem_limit = 0;
+	int recomp_level = 1;
+	int ret;
+
+	if (!atomic_read(&mp_active_wq))
+		return;
+
+	if (!pulsecore_mempulse_zram_auto_enabled())
+		return;
+
+	if (total_swap_pages > 0)
+		return;
+
+	pulsecore_mempulse_zram_boot_cfg(&disksize, &mem_limit, &recomp_level);
+	ret = zram_pulsecore_auto_activate(disksize, mem_limit, recomp_level);
+	if (!ret && total_swap_pages > 0) {
+		atomic_set(&mp_zram_boot_activated, 1);
+		pr_info("auto-activated zram0 fallback (%llu MiB disk, %llu MiB limit, zstd lvl %d)\n",
+			disksize >> 20, mem_limit >> 20, recomp_level);
+	} else if (ret) {
+		pr_warn("zram0 auto-activation returned %d\n", ret);
+	}
+}
+
+static void mp_zram_recomp_work_fn(struct work_struct *work)
+{
+	bool screen_on;
+	u64 done1 = 0, done2 = 0, done = 0;
+	int ret = 0;
+	unsigned long next_delay;
+
+	if (!atomic_read(&mp_active_wq))
+		return;
+
+	screen_on = pulsecore_screen_is_on();
+	next_delay = (screen_on ? MP_ZRAM_RECOMP_ON_PERIOD_S :
+				  MP_ZRAM_RECOMP_OFF_PERIOD_S) * HZ;
+
+	if (!pc_running() || !atomic_read(&mp_enabled) ||
+	    !READ_ONCE(zram_recomp_enabled) || total_swap_pages == 0)
+		goto rearm;
+
+	atomic_set(&mp_recomp_screen_off_pass, screen_on ? 0 : 1);
+	smp_wmb();
+
+	if (pulsecore_mempulse_recomp_should_abort()) {
+		atomic64_inc(&mp_recomp_skips);
+		goto done_pass;
+	}
+
+	if (!screen_on) {
+		/*
+		 * Screen-off deep pass:
+		 * 1) Recompress huge_idle (>120s) pages first (highest RAM savings).
+		 * 2) Recompress remaining idle (>=1024 B) pages with zstd.
+		 */
+		ret = zram_pulsecore_recompress(MP_ZRAM_IDLE_AGE_S,
+						true, true, 1024, 0, &done1);
+		if (!ret && !pulsecore_mempulse_recomp_should_abort())
+			ret = zram_pulsecore_recompress(0, true, false,
+							3072, 1024, &done2);
+		done = done1 + done2;
+	} else {
+		/*
+		 * Screen-on gentle pass: small capped batch of huge pages
+		 * only when idle (aborts immediately on touch/gaming/thermal).
+		 */
+		ret = zram_pulsecore_recompress(0, false, true, 256, 0, &done);
+	}
+
+	if (ret == -EAGAIN)
+		atomic64_inc(&mp_recomp_skips);
+	if (done > 0) {
+		atomic64_inc(&mp_recomp_runs);
+		atomic64_add(done, &mp_recomp_pages);
+	}
+
+done_pass:
+	atomic_set(&mp_recomp_screen_off_pass, 0);
+rearm:
+	if (atomic_read(&mp_active_wq))
+		queue_delayed_work(system_unbound_wq, &mp_zram_recomp_dwork,
+				   next_delay);
+}
+
+void pulsecore_mempulse_on_screen_state(bool on)
+{
+	if (!atomic_read(&mp_active_wq))
+		return;
+
+	if (!on) {
+		if (READ_ONCE(zram_recomp_enabled))
+			mod_delayed_work(system_unbound_wq,
+					 &mp_zram_recomp_dwork,
+					 MP_ZRAM_RECOMP_OFF_DELAY_S * HZ);
+	} else {
+		mod_delayed_work(system_unbound_wq, &mp_zram_recomp_dwork,
+				 MP_ZRAM_RECOMP_ON_PERIOD_S * HZ);
+	}
+}
+
 int mp_telemetry_snprint(char *buf, size_t size)
 {
 	unsigned long oom_prot = 0, cdef = 0, sw_fg = 0, sw_bg = 0;
@@ -469,11 +689,13 @@ int mp_telemetry_snprint(char *buf, size_t size)
 	}
 
 	return scnprintf(buf, size,
-			 "mp_enabled=%d\nmp_mglru_ttl_ms=%u\nmp_swappiness=%d\nmp_oom_protections=%lu\nmp_compact_deferred=%lu\nmp_swap_fg=%lu\nmp_swap_bg=%lu\nmp_slab_shielded=%lu\nmp_fg_switches=%lu\n",
+			 "mp_enabled=%d\nmp_mglru_ttl_ms=%u\nmp_swappiness=%d\nmp_oom_protections=%lu\nmp_compact_deferred=%lu\nmp_swap_fg=%lu\nmp_swap_bg=%lu\nmp_slab_shielded=%lu\nmp_fg_switches=%lu\nmp_zram_boot_act=%d\nmp_zram_recomp_pages=%lld\n",
 			 atomic_read(&mp_enabled),
 			 pulsecore_mempulse_mglru_ttl_ms(READ_ONCE(mglru_min_ttl_ms)),
 			 pulsecore_mempulse_effective_swappiness(vm_swappiness),
-			 oom_prot, cdef, sw_fg, sw_bg, slab, switches);
+			 oom_prot, cdef, sw_fg, sw_bg, slab, switches,
+			 atomic_read(&mp_zram_boot_activated),
+			 (long long)atomic64_read(&mp_recomp_pages));
 }
 
 static ssize_t enabled_show(struct kobject *k, struct kobj_attribute *a, char *buf)
@@ -536,6 +758,57 @@ MP_UINT_RW(compact_gate, compact_gate, 1)
 MP_UINT_RW(swapflow_enabled, swapflow_enabled, 1)
 MP_UINT_RW(fg_swap_cluster, fg_swap_cluster, MP_SWAP_CLUSTER_MAX)
 MP_UINT_RW(slabshield_enabled, slabshield_enabled, 1)
+MP_UINT_RW(zram_auto, zram_auto, 1)
+MP_UINT_RW(zram_recomp_enabled, zram_recomp_enabled, 1)
+
+static ssize_t zram_recomp_level_show(struct kobject *k,
+				      struct kobj_attribute *a, char *buf)
+{
+	return scnprintf(buf, PAGE_SIZE, "%u\n", READ_ONCE(zram_recomp_level));
+}
+static ssize_t zram_recomp_level_store(struct kobject *k,
+				       struct kobj_attribute *a,
+				       const char *buf, size_t count)
+{
+	unsigned int v;
+
+	if (kstrtouint(buf, 0, &v) || v < 1 || v > 3)
+		return -EINVAL;
+	WRITE_ONCE(zram_recomp_level, v);
+	return count;
+}
+static struct kobj_attribute mp_attr_zram_recomp_level =
+	__ATTR(zram_recomp_level, 0644, zram_recomp_level_show,
+	       zram_recomp_level_store);
+
+static ssize_t zram_stats_show(struct kobject *k, struct kobj_attribute *a,
+			       char *buf)
+{
+	char prim[32] = "none", sec[32] = "none";
+	u64 disksize = 0, mem_limit = 0;
+	u64 orig_pages = 0, compr_bytes = 0, huge_pages = 0;
+	int info_ret;
+
+	info_ret = zram_pulsecore_get_info(prim, sizeof(prim),
+					   sec, sizeof(sec),
+					   &disksize, &mem_limit,
+					   &orig_pages, &compr_bytes,
+					   &huge_pages);
+	return scnprintf(buf, PAGE_SIZE,
+			 "auto=%u recomp_en=%u recomp_lvl=%u boot_activated=%d zram_ok=%d prim=%s sec=%s disk_mb=%llu limit_mb=%llu orig_pages=%llu compr_kb=%llu huge_pages=%llu recomp_runs=%lld recomp_pages=%lld recomp_skips=%lld\n",
+			 READ_ONCE(zram_auto),
+			 READ_ONCE(zram_recomp_enabled),
+			 READ_ONCE(zram_recomp_level),
+			 atomic_read(&mp_zram_boot_activated),
+			 info_ret == 0 ? 1 : 0,
+			 prim, sec,
+			 disksize >> 20, mem_limit >> 20,
+			 orig_pages, compr_bytes >> 10, huge_pages,
+			 (long long)atomic64_read(&mp_recomp_runs),
+			 (long long)atomic64_read(&mp_recomp_pages),
+			 (long long)atomic64_read(&mp_recomp_skips));
+}
+static struct kobj_attribute mp_attr_zram_stats = __ATTR_RO(zram_stats);
 
 static ssize_t fg_chain_show(struct kobject *k, struct kobj_attribute *a,
 			     char *buf)
@@ -598,6 +871,10 @@ static struct attribute *mp_attrs[] = {
 	&mp_attr_swapflow_enabled.attr,
 	&mp_attr_fg_swap_cluster.attr,
 	&mp_attr_slabshield_enabled.attr,
+	&mp_attr_zram_auto.attr,
+	&mp_attr_zram_recomp_enabled.attr,
+	&mp_attr_zram_recomp_level.attr,
+	&mp_attr_zram_stats.attr,
 	&mp_attr_fg_chain.attr,
 	&mp_attr_stats.attr,
 	NULL,
@@ -614,17 +891,31 @@ int __init mempulse_init(void)
 {
 	int ret;
 
+	/* Optimal ZRAM-first baseline (MemPulse biases per RAM tier & FG/BG). */
+	WRITE_ONCE(vm_swappiness, 100);
+
 	pc_subsystems[PC_SUBSYS_MEMPULSE].apply_profile = mp_apply_profile;
 	ret = kobject_init_and_add(&pc_subsystems[PC_SUBSYS_MEMPULSE].kobj,
 				   &mp_ktype, pc_root_kobj, "%s",
 				   pc_subsystems[PC_SUBSYS_MEMPULSE].name);
-	if (!ret)
+	if (!ret) {
 		pc_subsystems[PC_SUBSYS_MEMPULSE].registered = true;
+		atomic_set(&mp_active_wq, 1);
+		queue_delayed_work(system_unbound_wq, &mp_zram_boot_dwork,
+				   MP_ZRAM_BOOT_DELAY_S * HZ);
+		queue_delayed_work(system_unbound_wq, &mp_zram_recomp_dwork,
+				   MP_ZRAM_RECOMP_ON_PERIOD_S * HZ);
+	}
 	return ret;
 }
 
 void mempulse_exit(void)
 {
+	atomic_set(&mp_active_wq, 0);
+	smp_mb();
+	disable_delayed_work_sync(&mp_zram_boot_dwork);
+	disable_delayed_work_sync(&mp_zram_recomp_dwork);
+
 	if (pc_subsystems[PC_SUBSYS_MEMPULSE].registered) {
 		kobject_put(&pc_subsystems[PC_SUBSYS_MEMPULSE].kobj);
 		pc_subsystems[PC_SUBSYS_MEMPULSE].registered = false;

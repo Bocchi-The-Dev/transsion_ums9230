@@ -60,12 +60,19 @@ CONFIG_SCHED_PROXY_EXEC=y
 CONFIG_PER_VMA_LOCK=y
 CONFIG_MEM_ALLOC_PROFILING=y
 
-# ZRAM Multi-Comp (lz4 primary + lz4hc/zstd/lzo-rle backends) & EROFS HW accel
+# Built-in Helix Auto-ZRAM (lz4kd primary + zstd secondary Multi-Comp) & EROFS HW accel
+CONFIG_ZSMALLOC=y
+CONFIG_ZRAM=y
+CONFIG_ZRAM_BACKEND_LZ4KD=y
 CONFIG_ZRAM_BACKEND_LZ4=y
 CONFIG_ZRAM_BACKEND_LZ4HC=y
-CONFIG_ZRAM_DEF_COMP_LZ4=y
+CONFIG_ZRAM_BACKEND_ZSTD=y
+CONFIG_ZRAM_DEF_COMP_LZ4KD=y
+# CONFIG_ZRAM_DEF_COMP_LZ4 is not set
 # CONFIG_ZRAM_DEF_COMP_LZORLE is not set
 CONFIG_ZRAM_MULTI_COMP=y
+CONFIG_ZRAM_TRACK_ENTRY_ACTIME=y
+CONFIG_ZRAM_WRITEBACK=y
 CONFIG_EROFS_FS_ZIP_ACCEL=y
 
 # Block I/O: PulseIO built-in (pulseio boot-default, mq-deadline fallback), disable WBT for half-duplex eMMC
