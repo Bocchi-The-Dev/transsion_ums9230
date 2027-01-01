@@ -384,6 +384,16 @@ struct sprd_fgu_data {
 	/* charge cycle */
 	int charge_cycle;
 
+	/* basp */
+	bool support_basp;
+	int basp_volt_uv;
+	struct sprd_battery_ocv_table **basp_ocv_table;
+	int basp_ocv_table_len;
+	int *basp_full_design_table;
+	int basp_full_design_table_len;
+	int *basp_voltage_max_table;
+	int basp_voltage_max_table_len;
+
 	/* battery aging function */
 	bool support_bat_aging;
 	int last_aging_bat_id;
