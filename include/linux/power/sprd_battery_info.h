@@ -13,9 +13,7 @@
 #include <linux/device.h>
 
 #define SPRD_BATTERY_INFO_RESISTENCE_TEMP_MAX	20
-#ifdef OPLUS_FEATURE_CHG_BASIC
 #define SPRD_BATTERY_BASP_OCV_TABLE_MAX		20
-#endif
 #define SPRD_BATTERY_OCV_TEMP_MAX		20
 #ifndef OPLUS_FEATURE_CHG_BASIC
 #define SPRD_BATTERY_CYCLES_FCC_COLS_MAX	8
@@ -203,7 +201,6 @@ struct sprd_battery_info {
 	struct sprd_battery_resistance_temp_table *battery_temp_resist_table;
 	int battery_temp_resist_table_len;
 
-#ifdef OPLUS_FEATURE_CHG_BASIC
 	struct sprd_battery_ocv_table *basp_ocv_table[SPRD_BATTERY_BASP_OCV_TABLE_MAX];
 	int basp_ocv_table_len[SPRD_BATTERY_BASP_OCV_TABLE_MAX];
 	/* microAmp-hours */
@@ -211,7 +208,6 @@ struct sprd_battery_info {
 	int basp_charge_full_design_uah_table_len;
 	int *basp_constant_charge_voltage_max_uv_table;
 	int basp_constant_charge_voltage_max_uv_table_len;
-#endif
 
 	struct sprd_battery_jeita_table *jeita_table[SPRD_BATTERY_JEITA_MAX];
 	u32 max_current_jeita_index[SPRD_BATTERY_JEITA_MAX];

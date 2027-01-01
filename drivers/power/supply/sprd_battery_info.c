@@ -1098,22 +1098,18 @@ void sprd_battery_put_battery_info(struct power_supply *psy, struct sprd_battery
 			devm_kfree(&psy->dev, info->battery_internal_resistance_table[i]);
 	}
 
-#ifdef OPLUS_FEATURE_CHG_BASIC
 	for (i = 0; i < SPRD_BATTERY_BASP_OCV_TABLE_MAX; i++) {
 		if (info->basp_ocv_table[i])
 			devm_kfree(&psy->dev, info->basp_ocv_table[i]);
 	}
-#endif
 
 	if (info->battery_internal_resistance_ocv_table)
 		devm_kfree(&psy->dev, info->battery_internal_resistance_ocv_table);
 
-#ifdef OPLUS_FEATURE_CHG_BASIC
 	if (info->basp_charge_full_design_uah_table)
 		devm_kfree(&psy->dev, info->basp_charge_full_design_uah_table);
 	if (info->basp_constant_charge_voltage_max_uv_table)
 		devm_kfree(&psy->dev, info->basp_constant_charge_voltage_max_uv_table);
-#endif
 }
 EXPORT_SYMBOL_GPL(sprd_battery_put_battery_info);
 
