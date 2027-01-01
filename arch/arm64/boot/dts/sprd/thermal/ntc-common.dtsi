@@ -104,6 +104,8 @@
 	};
 
 	chg_thmzone: chg-thmzone {
+		/* pmic_adc 4 is unconnected on X6525; ADC >= 1131 clamps to -39742 mC */
+		status = "disabled";
 		polling-delay-passive = <0>;
 		polling-delay = <0>;
 		thermal-sensors = <&chg_thermistor>;

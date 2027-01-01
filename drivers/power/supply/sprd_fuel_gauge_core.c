@@ -780,7 +780,6 @@ static int sprd_fgu_get_boot_mode(struct sprd_fgu_data *data)
 	return ret;
 }
 
-#ifdef OPLUS_FEATURE_CHG_BASIC
 static int sprd_fgu_set_basp_volt(struct sprd_fgu_data *data, int max_volt_uv)
 {
 	int i, index;
@@ -812,7 +811,6 @@ static int sprd_fgu_set_basp_volt(struct sprd_fgu_data *data, int max_volt_uv)
 
 	return 0;
 }
-#endif
 
 static int sprd_fgu_parse_cmdline_match(struct sprd_fgu_data *data, char *match_str,
 					char *result, int size)
@@ -932,7 +930,6 @@ static void sprd_fgu_parse_charge_cycle(struct sprd_fgu_data *data)
 #endif
 }
 
-#ifdef OPLUS_FEATURE_CHG_BASIC
 static void sprd_fgu_parse_basp(struct sprd_fgu_data *data)
 {
 	char result[32] = {};
@@ -955,7 +952,6 @@ static void sprd_fgu_parse_basp(struct sprd_fgu_data *data)
 			dev_err(data->dev, "Fail to set basp volt\n");
 	}
 }
-#endif
 
 static void sprd_fgu_parse_learned_mah(struct sprd_fgu_data *data)
 {
@@ -985,11 +981,11 @@ static void sprd_fgu_parse_cmdline(struct sprd_fgu_data *data)
 	/* parse charge cycle */
 	sprd_fgu_parse_charge_cycle(data);
 
-#ifdef OPLUS_FEATURE_CHG_BASIC
 	/* parse basp */
 	if (data->support_basp)
 		sprd_fgu_parse_basp(data);
-#endif
+	else
+		data->basp_volt_uv = -1;
 
 	/* parse learned total mah */
 	if (data->track.cap_tracking)
@@ -1262,7 +1258,6 @@ resistance_algo:
 	return 0;
 }
 
-#ifdef OPLUS_FEATURE_CHG_BASIC
 static int sprd_fgu_get_basp_volt(struct sprd_fgu_data *data, int *max_volt_uv)
 {
 	int ret = 0;
@@ -1271,7 +1266,6 @@ static int sprd_fgu_get_basp_volt(struct sprd_fgu_data *data, int *max_volt_uv)
 
 	return ret;
 }
-#endif
 
 static void sprd_fgu_dump_battery_info(struct sprd_fgu_data *data, char *str)
 {
@@ -2666,11 +2660,9 @@ static int sprd_fgu_get_property(struct power_supply *psy,
 		val->intval = data->charge_cycle;
 		break;
 
-#ifdef OPLUS_FEATURE_CHG_BASIC
 	case POWER_SUPPLY_PROP_VOLTAGE_MAX_DESIGN:
 		ret = sprd_fgu_get_basp_volt(data, &val->intval);
 		break;
-#endif
 	default:
 		ret = -EINVAL;
 		break;
@@ -2928,12 +2920,10 @@ static int sprd_fgu_set_property(struct power_supply *psy,
 		dev_info(data->dev, "Battery debug  Battery Health = %#x\n", val->intval);
 		break;
 
-#ifdef OPLUS_FEATURE_CHG_BASIC
 	case POWER_SUPPLY_PROP_VOLTAGE_MAX_DESIGN:
 		dev_dbg(data->dev, "%s:line%d max vol= %d\n", __func__, __LINE__, val->intval);
 		ret = sprd_fgu_set_basp_volt(data, val->intval);
 		break;
-#endif
 
 	default:
 		ret = -EINVAL;
@@ -2972,9 +2962,7 @@ static int sprd_fgu_property_is_writeable(struct power_supply *psy,
 	case POWER_SUPPLY_PROP_VOLTAGE_NOW:
 	case POWER_SUPPLY_PROP_CURRENT_NOW:
 	case POWER_SUPPLY_PROP_CONSTANT_CHARGE_VOLTAGE:
-#ifdef OPLUS_FEATURE_CHG_BASIC
 	case POWER_SUPPLY_PROP_VOLTAGE_MAX_DESIGN:
-#endif
 	case POWER_SUPPLY_PROP_VOLTAGE_OCV:
 	case POWER_SUPPLY_PROP_HEALTH:
 		return 1;
@@ -3004,9 +2992,7 @@ static enum power_supply_property sprd_fgu_props[] = {
 #endif
 	POWER_SUPPLY_PROP_CALIBRATE,
 	POWER_SUPPLY_PROP_CYCLE_COUNT,
-#ifdef OPLUS_FEATURE_CHG_BASIC
 	POWER_SUPPLY_PROP_VOLTAGE_MAX_DESIGN,
-#endif
 };
 
 static const struct power_supply_desc sprd_fgu_desc = {
@@ -4992,7 +4978,6 @@ static int sprd_fgu_parse_sprd_battery_info(struct sprd_fgu_data *data,
 		}
 	}
 
-#ifdef OPLUS_FEATURE_CHG_BASIC
 	data->basp_full_design_table_len = info->basp_charge_full_design_uah_table_len;
 	if (data->basp_full_design_table_len > 0) {
 		data->basp_full_design_table =
@@ -5038,7 +5023,6 @@ static int sprd_fgu_parse_sprd_battery_info(struct sprd_fgu_data *data,
 			}
 		}
 	}
-#endif
 
 	if (info->fullbatt_track_end_voltage_uv > 0)
 		data->track.end_vol = info->fullbatt_track_end_voltage_uv / 1000;
@@ -5424,12 +5408,11 @@ static int sprd_fgu_probe(struct platform_device *pdev)
 	if (ret)
 		dev_warn(dev, "get_boot_mode can't not parse bootargs property\n");
 
-#ifdef OPLUS_FEATURE_CHG_BASIC
 	data->support_basp =
 		device_property_read_bool(&pdev->dev, "sprd,basp");
 	if (!data->support_basp)
 		dev_info(&pdev->dev, "Do not support basp function\n");
-#else
+#ifndef OPLUS_FEATURE_CHG_BASIC
 	data->support_bat_aging =
 		device_property_read_bool(&pdev->dev, "sprd,bat-aging");
 	if (!data->support_bat_aging)

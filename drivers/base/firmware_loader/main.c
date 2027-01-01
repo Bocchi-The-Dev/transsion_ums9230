@@ -1044,7 +1044,12 @@ _request_firmware(const struct firmware **firmware_p, const char *name,
 	if (ret == -ENOENT && nondirect)
 		ret = firmware_fallback_platform(fw->priv);
 
-	if (ret && nondirect && !fw_builtin_fallback(device, fw->priv))
+	/* On 6.14+ SELinux denies kernel:firmware_load on vendor_file. Let
+	 * ueventd load it through sysfs fallback with its own credentials.
+	 */
+	if (ret && nondirect &&
+	    !(ret == -EACCES && IS_ENABLED(CONFIG_FW_LOADER_USER_HELPER_FALLBACK)) &&
+	    !fw_builtin_fallback(device, fw->priv))
 		ret = 0;
 
 	if (ret) {

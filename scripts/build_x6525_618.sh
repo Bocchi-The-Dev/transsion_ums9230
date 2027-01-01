@@ -796,6 +796,7 @@ for req_y in (
     "CONFIG_KSU_SUSFS=y",
     "CONFIG_NOMOUNT=y",
     "CONFIG_FW_LOADER_BUILTIN_FALLBACK=y",
+    "CONFIG_FW_LOADER_USER_HELPER_FALLBACK=y",
     'CONFIG_EXTRA_FIRMWARE="X6525/hdl_firmware_00.img X6525/hdl_firmware_01.img X6525/focaltech_ts_fw.bin X6525/novatek_ts_fw.bin X6525/wcnmodem.bin X6525/gnssmodem.bin X6525/wifi_board_config.ini X6525/bt_configure_pskey.ini X6525/bt_configure_rf.ini X6525/fm_board_config.ini X6525/regulatory.db X6525/regulatory.db.p7s X6525/fsmaudio_params.bin X6525/fsmaudio_params_fast.bin X6525/fsmaudio_params_voip.bin"',
     'CONFIG_EXTRA_FIRMWARE_DIR="firmware"',
 ):

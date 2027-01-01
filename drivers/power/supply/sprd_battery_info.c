@@ -554,7 +554,6 @@ static int sprd_battery_parse_energy_density_ocv_table(struct sprd_battery_info 
 	return 0;
 }
 
-#ifdef OPLUS_FEATURE_CHG_BASIC
 static int sprd_battery_parse_basp_ocv_table(struct sprd_battery_info *info,
 					     struct device_node *battery_np,
 					     struct power_supply *psy)
@@ -693,7 +692,6 @@ static int sprd_battery_parse_basp_ocv_table(struct sprd_battery_info *info,
 
 	return 0;
 }
-#endif
 
 static int sprd_battery_init_jeita_table(struct sprd_battery_info *info,
 					 struct device_node *battery_np,
@@ -834,12 +832,10 @@ int sprd_battery_get_battery_info(struct power_supply *psy,
 	info->battery_internal_resistance_ocv_table = NULL;
 	info->battery_internal_resistance_temp_table_len = -EINVAL;
 	info->battery_internal_resistance_ocv_table_len = -EINVAL;
-#ifdef OPLUS_FEATURE_CHG_BASIC
 	info->basp_charge_full_design_uah_table = NULL;
 	info->basp_charge_full_design_uah_table_len = -EINVAL;
 	info->basp_constant_charge_voltage_max_uv_table = NULL;
 	info->basp_constant_charge_voltage_max_uv_table_len = -EINVAL;
-#endif
 	info->fullbatt_track_end_voltage_uv = -EINVAL;
 	info->fullbatt_track_end_current_uA = -EINVAL;
 	info->first_capacity_calibration_voltage_uv = -EINVAL;
@@ -868,12 +864,10 @@ int sprd_battery_get_battery_info(struct power_supply *psy,
 		info->battery_internal_resistance_table_len[index] = -EINVAL;
 	}
 
-#ifdef OPLUS_FEATURE_CHG_BASIC
 	for (index = 0; index < SPRD_BATTERY_BASP_OCV_TABLE_MAX; index++) {
 		info->basp_ocv_table[index] = NULL;
 		info->basp_ocv_table_len[index] = -EINVAL;
 	}
-#endif
 
 	psy_np = dev_of_node(&psy->dev);
 	if (!psy_np && psy->dev.parent)
@@ -1077,13 +1071,11 @@ int sprd_battery_get_battery_info(struct power_supply *psy,
 		return err;
 	}
 
-#ifdef OPLUS_FEATURE_CHG_BASIC
 	err = sprd_battery_parse_basp_ocv_table(info, battery_np, psy);
 	if (err) {
 		dev_err(&psy->dev, "Fail to parse basp ocv table, ret = %d\n", err);
 		return err;
 	}
-#endif
 
 	err = sprd_battery_parse_jeita_table(info, battery_np, psy);
 	if (err) {
