@@ -416,7 +416,8 @@
 &sound_vbc_v4_sprd_codec {
 	status = "okay";
 	sprd,spk-ext-pa-gpio = <&ap_gpio 113 0>;
-	sprd,spk-ext-pa-info = <0 0 13 0>;
+	/* FS1512N 1-wire gain code: 16 = max supported by hook_general_spk (GENERAL_SPK_MODE) */
+	sprd,spk-ext-pa-info = <0 0 16 0>;
 	sprd-audio-card,routing =
 		"HPMIC Pin", "HP Mic Jack",
 		"MIC Pin", "Mic Jack",
